@@ -313,3 +313,10 @@ def test_tampered_test_says_what(tmp_path):
     tamper(archive.local('/tests/2026/10/T00000001.csv'), b'100.0', b'101.0')
     issue = next(i for i in archive.verify().issues if i.tampered)
     assert issue.source == 'T00000001' and 'Curva' in issue.kind
+
+
+def test_setpoint_limit_follows_sensor_suffix():
+    from core import protocol as proto
+    assert proto.setpoint_limit("0.6.0-5100") == 300.0
+    assert proto.setpoint_limit("0.6.0-7025") == 180.0
+    assert proto.setpoint_limit("0.6.0") == 180.0  # firmware antigo: so' havia o 7025

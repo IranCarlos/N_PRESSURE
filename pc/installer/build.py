@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Gera build/installer/nPressure-Setup-<versao>.exe.
+"""Gera build/installer/latest/nPressure-Setup-<versao>.exe.
+
+As versoes anteriores vao para build/installer/anteriores/<versao>/.
 
     python installer/build.py      (com o ambiente do pc/README.md)
 
@@ -57,9 +59,25 @@ def main() -> None:
     iscc = next((p for p in ISCC if p.exists()), None)
     if iscc is None:
         raise SystemExit("Inno Setup 6 nao encontrado")
-    subprocess.run([str(iscc), "/Q", f"/DAppVersion={__version__}", f"/DOutDir={OUT}", f"/DBuildDir={WORK}",
+    subprocess.run([str(iscc), "/Q", f"/DAppVersion={__version__}", f"/DOutDir={WORK}", f"/DBuildDir={WORK}",
                     str(PC / "installer" / "nPressure.iss")], check=True)
-    print(OUT / f"nPressure-Setup-{__version__}.exe")
+    print(publish(WORK / f"nPressure-Setup-{__version__}.exe"))
+
+
+def publish(setup: Path) -> Path:
+    """Poe `setup` em latest/ e move o que estava la' (e soltos na raiz) para anteriores/<versao>/."""
+    latest, older = OUT / "latest", OUT / "anteriores"
+    latest.mkdir(parents=True, exist_ok=True)
+    for old in list(latest.glob("nPressure-Setup-*.exe")) + list(OUT.glob("nPressure-Setup-*.exe")):
+        if old.name == setup.name:
+            old.unlink()  # mesma versao gerada de novo
+            continue
+        version = old.stem.removeprefix("nPressure-Setup-")
+        (older / version).mkdir(parents=True, exist_ok=True)
+        shutil.move(str(old), str(older / version / old.name))
+    target = latest / setup.name
+    shutil.move(str(setup), str(target))
+    return target
 
 
 if __name__ == "__main__":

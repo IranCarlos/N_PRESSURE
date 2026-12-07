@@ -174,6 +174,13 @@ class Hello:
     serial: str
 
 
+def setpoint_limit(firmware: str) -> float:
+    """Alvo maximo pelo sensor para o qual o firmware foi compilado ("0.6.0-5100").
+
+    O firmware recusa acima do limite de qualquer forma; isto so' acerta a faixa da tela."""
+    return 300.0 if firmware.strip().endswith("-5100") else 180.0
+
+
 @dataclass(frozen=True)
 class Status:
     state: int
@@ -183,6 +190,10 @@ class Status:
     sd_mounted: bool
     error: int
     cycle: int
+    # Sessao em uso no equipamento (firmware de 2026-12); None no firmware anterior.
+    operator: int | None = None
+    participant: int | None = None
+    measure: int | None = None
 
 
 @dataclass(frozen=True)
@@ -243,7 +254,12 @@ def parse_hello(p: bytes) -> Hello:
 
 def parse_status(p: bytes) -> Status:
     pressure, setpoint = struct.unpack("<ff", p[2:10])
-    return Status(p[1], pressure, setpoint, bool(p[10]), bool(p[11]), p[12], struct.unpack("<I", p[13:17])[0])
+    session: tuple[int | None, int | None, int | None] = (None, None, None)
+    if len(p) >= 22:
+        operator, participant = struct.unpack("<HH", p[17:21])
+        session = (operator, participant, p[21])
+    return Status(p[1], pressure, setpoint, bool(p[10]), bool(p[11]), p[12], struct.unpack("<I", p[13:17])[0],
+                  *session)
 
 
 def parse_stream(p: bytes) -> tuple[int, list[Sample]]:

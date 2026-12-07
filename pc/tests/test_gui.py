@@ -70,6 +70,14 @@ def test_full_cycle_then_history(qapp, window, monkeypatch):
     qapp.processEvents()
     assert "T00000001" in window.detail_label.text()
     assert "Sem curva" not in window.detail_label.text()
+    assert window.detail_label.text().splitlines()[2].startswith("Desinsuflação")
+    headers = [window.table.horizontalHeaderItem(i).text() for i in range(window.table.columnCount())]
+    assert headers[5:7] == ["Desinsuflação", "Insuflação"]
+    assert window.table.item(0, 5).text().endswith(" s")
+    # barra lateral: o ensaio que acabou de terminar
+    assert window.last_deflate_label.text().endswith(" s")
+    assert window.last_labels["result"].text().startswith("NC")
+    assert window.last_source_label.text().startswith("Agora")
 
 
 def test_abort_is_available_while_active(qapp, window, monkeypatch):
@@ -238,3 +246,80 @@ def test_calibration_needs_zero_point(qapp, dev_window):
     pump(qapp, lambda: False, 0.3)
     assert 'Falta o ponto em zero' in panel.cal_log.toPlainText()
     assert w.fake.cal_offset == 0.0
+
+
+def test_connect_reads_device_settings(qapp, monkeypatch, tmp_path):
+    monkeypatch.setattr(QStandardPaths, "writableLocation", staticmethod(lambda *_: str(tmp_path)))
+
+    def make():
+        dev = FakeDevice(time_scale=25.0)
+        dev.setpoint, dev.operator, dev.participant = 135.0, 7, 42
+        return dev
+
+    w = MainWindow(make)
+    w.show()
+    w._toggle_connection()
+    assert pump(qapp, lambda: w.device is not None and w.status is not None)
+    assert w.setpoint_spin.value() == 135.0
+    assert w.operator_spin.value() == 7
+    assert w.participant_spin.value() == 42
+    w.close()
+
+
+def test_last_test_comes_from_archive_after_reconnect(qapp, window, monkeypatch):
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes))
+    window._start_test()
+    assert pump(qapp, lambda: window.status.state in p.ACTIVE_STATES)
+    assert pump(qapp, lambda: window.status.state == p.ST_IDLE)
+    window._sync()
+    assert pump(qapp, lambda: window.table.rowCount() == 1)
+    window._live_result = False
+    window._show_last_from_archive()
+    assert window.last_source_label.text().startswith("T00000001")
+    assert window.last_deflate_label.text().endswith(" s")
+
+
+def test_opening_tests_tab_syncs(qapp, window, monkeypatch):
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes))
+    window._start_test()
+    assert pump(qapp, lambda: window.status.state in p.ACTIVE_STATES)
+    assert pump(qapp, lambda: window.status.state == p.ST_IDLE)
+    assert window.table.rowCount() == 0
+    window.tabs.setCurrentWidget(window.tests_tab)  # sem clicar em "Atualizar do equipamento"
+    assert pump(qapp, lambda: window.table.rowCount() == 1)
+
+
+def test_erase_tests_needs_double_confirmation_and_clears_local_copy(qapp, dev_window, monkeypatch):
+    from datetime import datetime as _dt
+    from PySide6.QtWidgets import QInputDialog
+    w = dev_window
+    for i in range(3):
+        w.fake.card.store_test(_dt(2026, 12, 6, 9, i, 0), 100.0, 101.0, 100.0, 5.0, 8.0, 1.0, 2.0, 'NC00', 1, 2,
+                               [0.0, 100.0])
+    w._sync()
+    assert pump(qapp, lambda: len(w._rows) == 3)
+    assert w.archive.local('/tests/index.csv').exists()
+    w._login(KEY.hex())
+    assert pump(qapp, lambda: w.dev_panel is not None)
+    panel = w.dev_panel
+    monkeypatch.setattr(QMessageBox, 'warning', staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes))
+    # segunda confirmacao errada: nada e' apagado
+    monkeypatch.setattr(QInputDialog, 'getText', staticmethod(lambda *a, **k: ('apagar', True)))
+    panel._erase_tests()
+    pump(qapp, lambda: False, 0.3)
+    assert '/tests/index.csv' in w.fake.card.files
+    # primeira confirmacao recusada: nem pergunta a segunda
+    asked = []
+    monkeypatch.setattr(QMessageBox, 'warning', staticmethod(lambda *a, **k: QMessageBox.StandardButton.Cancel))
+    monkeypatch.setattr(QInputDialog, 'getText', staticmethod(lambda *a, **k: asked.append(1) or ('APAGAR', True)))
+    panel._erase_tests()
+    assert not asked and '/tests/index.csv' in w.fake.card.files
+
+    monkeypatch.setattr(QMessageBox, 'warning', staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes))
+    panel._erase_tests()
+    assert pump(qapp, lambda: '/tests/index.csv' not in w.fake.card.files)
+    assert pump(qapp, lambda: not w._syncing and w._rows == [] and w.table.rowCount() == 0)
+    assert not w.archive.local('/tests/index.csv').exists()
+    assert 'T00000004' in panel.diag_text.toPlainText()
+    assert any('ensaios apagados' in a for a in w.fake.audit)
+    assert w.fake.card.files['/tests/base_id.txt'] == b'T00000003\n'

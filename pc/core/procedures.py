@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from .dev import ManualLink, V2
+from .dev import ManualLink, V1
 from .device import Device
 
 MAX_TARGET_MMHG = 170.0
@@ -27,7 +27,24 @@ BURST_GAIN_MIN = 5.0
 BURST_MARGIN_MMHG = 8.0
 GO_TIMEOUT_S = 90.0
 POLL_S = 0.02
-PULSE_S = 0.06
+PULSE_S = 0.01  # V1 maior (2026-12): 10 ms ja' tira 13-28 mmHg
+
+# Segurar com a bomba (2026-12): a bomba nova deixa o ar voltar quando para
+# (~5 mmHg/s a 100 mmHg); girando a poucos % a pressao fica parada. Mesmo PI do
+# platô do firmware (manut.kp/ki = 0,02 de potencia), aqui em %.
+HOLD_KP = 2.0  # %/mmHg
+HOLD_KI = 2.0  # %/(mmHg.s)
+HOLD_TAU_S = 0.15
+HOLD_PERIOD_S = 0.05
+HOLD_APPROACH_MMHG = 10.0  # so' integra perto do alvo
+HOLD_SETTLED_S = 3.0
+HOLD_TIMEOUT_S = 60.0
+MAX_TARGET_5100_MMHG = 290.0  # E001 em 320; margem de 20 + folga
+
+
+def max_target(firmware: str) -> float:
+    """Maior alvo das rotinas pelo sensor do firmware ("0.6.0-5100")."""
+    return MAX_TARGET_5100_MMHG if firmware.strip().endswith("-5100") else MAX_TARGET_MMHG
 
 
 class ProcedureError(Exception):
@@ -61,6 +78,7 @@ class Context:
     tell: Tell = _nothing
     limit: float = MAX_TARGET_MMHG + OVER_MARGIN_MMHG
     go_timeout_s: float = GO_TIMEOUT_S
+    max_target: float = MAX_TARGET_MMHG
 
     @property
     def pressure(self) -> float:
@@ -86,31 +104,41 @@ class Context:
             time.sleep(POLL_S)
 
 
+def _check_target(ctx: Context, target: float) -> None:
+    if not 10.0 <= target <= ctx.max_target:
+        raise ProcedureError(f"alvo {target:.0f} mmHg fora de 10 a {ctx.max_target:.0f}")
+    ctx.limit = target + OVER_MARGIN_MMHG
+
+
+def _rise(ctx: Context, target: float, keep_valves: int, deadline: float) -> None:
+    """Bomba a 100% ate' perto do alvo, descontando a inercia."""
+    ctx.tell(f"Subindo até {target:.0f} mmHg")
+    if ctx.check() >= target - BAND_MMHG:
+        return
+    ctx.link.set(100, keep_valves)
+    last_p, last_t = ctx.check(), time.monotonic()
+    rate = 0.0
+    while True:
+        pressure = ctx.check()
+        now = time.monotonic()
+        if now - last_t >= 0.1:
+            rate += ((pressure - last_p) / (now - last_t) - rate) * 0.5
+            last_p, last_t = pressure, now
+        if pressure + max(0.0, rate) * 0.3 >= target - BAND_MMHG:  # inercia da bomba e redistribuicao
+            break
+        if now > deadline:
+            ctx.link.set(0, keep_valves)
+            raise ProcedureError(f"não atingiu {target:.0f} mmHg a tempo")
+        time.sleep(POLL_S)
+    ctx.link.set(0, keep_valves)
+
+
 def go_to_pressure(ctx: Context, target: float, keep_valves: int = 0) -> float:
     """Sobe ate' `target`, acomoda e corrige. Devolve a pressao estabilizada."""
-    if not 10.0 <= target <= MAX_TARGET_MMHG:
-        raise ProcedureError(f"alvo {target:.0f} mmHg fora de 10 a {MAX_TARGET_MMHG:.0f}")
-    ctx.limit = target + OVER_MARGIN_MMHG
+    _check_target(ctx, target)
     deadline = time.monotonic() + ctx.go_timeout_s
     burst_gain = BURST_GAIN_START
-    ctx.tell(f"Subindo até {target:.0f} mmHg")
-    if ctx.check() < target - BAND_MMHG:
-        ctx.link.set(100, keep_valves)
-        last_p, last_t = ctx.check(), time.monotonic()
-        rate = 0.0
-        while True:
-            pressure = ctx.check()
-            now = time.monotonic()
-            if now - last_t >= 0.1:
-                rate += ((pressure - last_p) / (now - last_t) - rate) * 0.5
-                last_p, last_t = pressure, now
-            if pressure + max(0.0, rate) * 0.3 >= target - BAND_MMHG:  # inercia da bomba e redistribuicao
-                break
-            if now > deadline:
-                ctx.link.set(0, keep_valves)
-                raise ProcedureError(f"não atingiu {target:.0f} mmHg a tempo")
-            time.sleep(POLL_S)
-        ctx.link.set(0, keep_valves)
+    _rise(ctx, target, keep_valves, deadline)
 
     while True:
         ctx.tell("Estabilizando")
@@ -144,9 +172,93 @@ def go_to_pressure(ctx: Context, target: float, keep_valves: int = 0) -> float:
             if risen > 0.5:
                 burst_gain = max(BURST_GAIN_MIN, risen / max(0.1, time.monotonic() - started))
         elif error < -BAND_MMHG:
-            ctx.link.set(0, keep_valves | V2)
+            ctx.link.set(0, keep_valves | V1)  # V2 removida (2026-12)
             ctx.wait(PULSE_S)
             ctx.link.set(0, keep_valves)
+
+
+class Holder:
+    """Segura `target` com a bomba (PI) numa thread ate' `stop()`.
+
+    O limite de sobrepressao do contexto e o do firmware continuam valendo; erro
+    de telemetria ou fim do manual param a bomba e ficam em `failure`.
+    """
+
+    def __init__(self, ctx: Context, target: float, keep_valves: int, start_pct: float) -> None:
+        self.ctx, self.target, self.keep_valves = ctx, target, keep_valves
+        self.filtered = ctx.check()
+        self._integral = start_pct
+        self._stop = threading.Event()
+        self.failure: Exception | None = None
+        self._thread = threading.Thread(target=self._run, name="hold", daemon=True)
+
+    def start(self) -> "Holder":
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread.is_alive() and threading.current_thread() is not self._thread:
+            self._thread.join(timeout=1.0)
+
+    @property
+    def running(self) -> bool:
+        return self._thread.is_alive()
+
+    def step(self, dt: float) -> int:
+        """Um passo do PI; devolve a potencia em %."""
+        pressure = self.ctx.check()
+        self.filtered += (pressure - self.filtered) * min(1.0, dt / HOLD_TAU_S)
+        error = self.target - self.filtered
+        if abs(error) <= HOLD_APPROACH_MMHG:
+            self._integral = min(100.0, max(0.0, self._integral + HOLD_KI * error * dt))
+        power = min(100.0, max(0.0, self._integral + HOLD_KP * error))
+        return int(round(power))
+
+    def _run(self) -> None:
+        last = time.monotonic()
+        try:
+            while not self._stop.is_set():
+                now = time.monotonic()
+                self.ctx.link.set(self.step(now - last), self.keep_valves)
+                last = now
+                time.sleep(HOLD_PERIOD_S)
+        except Exception as exc:  # noqa: BLE001 - qualquer falha para a bomba
+            self.failure = exc
+        finally:
+            try:
+                self.ctx.link.set(0, self.keep_valves)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def go_and_hold(ctx: Context, target: float, keep_valves: int = 0) -> tuple[Holder, float]:
+    """Sobe ate' `target` e deixa a bomba segurando. Devolve o holder (parar com
+    `stop()`) e a pressao depois de HOLD_SETTLED_S seguidos na faixa."""
+    _check_target(ctx, target)
+    _rise(ctx, target, keep_valves, time.monotonic() + ctx.go_timeout_s)
+    ctx.tell("Segurando com a bomba")
+    holder = Holder(ctx, target, keep_valves, start_pct=5.0 + 0.02 * target).start()
+    try:
+        deadline = time.monotonic() + HOLD_TIMEOUT_S
+        inside_since = None
+        while True:
+            time.sleep(POLL_S)
+            if holder.failure:
+                raise holder.failure
+            pressure = ctx.check()
+            now = time.monotonic()
+            if abs(target - holder.filtered) <= BAND_MMHG:
+                inside_since = inside_since or now
+                if now - inside_since >= HOLD_SETTLED_S:
+                    return holder, pressure
+            else:
+                inside_since = None
+            if now > deadline:
+                raise Unstable(target, pressure)
+    except BaseException:
+        holder.stop()
+        raise
 
 
 @dataclass(frozen=True)

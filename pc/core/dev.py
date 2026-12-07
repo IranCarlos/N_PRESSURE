@@ -23,6 +23,8 @@ CMD_PARAM_LIST, CMD_PARAM_GET, CMD_PARAM_SET, CMD_PARAM_COMMIT, CMD_PARAM_REVERT
 CMD_MANUAL_ENTER, CMD_MANUAL_EXIT, CMD_MANUAL_SET = 0x0110, 0x0111, 0x0112
 CMD_CAL_START, CMD_CAL_POINT, CMD_CAL_APPLY, CMD_CAL_ABORT = 0x0120, 0x0121, 0x0122, 0x0123
 CMD_SELFTEST, CMD_GET_DIAG, CMD_REBOOT = 0x0140, 0x0150, 0x0160
+CMD_TESTS_ERASE = 0x0170
+TESTS_ERASE_CONFIRM = b"APAGAR"  # trava do firmware contra envio acidental
 
 DEV_STREAM_MAX_HZ = 1000
 RSP_BUSY, RSP_INVALID_STATE, RSP_CONFLICT = 4, 5, 10
@@ -233,6 +235,15 @@ class DevSession:
 
     def reboot(self) -> None:
         self._req(CMD_REBOOT)
+
+    def erase_tests(self) -> tuple[int, int]:
+        """Apaga /tests no cartao. Devolve (arquivos apagados, ultimo ID mantido).
+
+        Os logs ficam; o de auditoria registra o apagamento. A numeracao continua
+        do ultimo ID, sem reutilizar."""
+        r = self._req(CMD_TESTS_ERASE, TESTS_ERASE_CONFIRM)
+        files, last_id = struct.unpack("<II", r[1:9])
+        return files, last_id
 
 
 def export_params(params: list[Param], path: Path) -> None:

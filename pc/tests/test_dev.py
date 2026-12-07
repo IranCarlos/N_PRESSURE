@@ -309,3 +309,28 @@ def test_stream_1khz_only_for_dev(link, session):
     session[0].logout()
     with pytest.raises(DeviceError):
         dev.stream_start(1000)
+
+
+def test_go_and_hold_keeps_pressure_with_pump_against_leak(link, session):
+    dev, fake = link
+    sess, _ = session
+    wait_sample(dev)
+    fake.leak_rate = 3.0  # retorno pela bomba parada: so' a bomba girando segura
+    with ManualLink(sess) as m:
+        ctx = proc.Context(dev, m, threading.Event())
+        holder, reached = proc.go_and_hold(ctx, 100.0, keep_valves=V3)
+        assert abs(reached - 100.0) <= proc.BAND_MMHG + 0.5
+        worst = 0.0
+        end = time.monotonic() + 3.0
+        while time.monotonic() < end:
+            worst = max(worst, abs(fake.pressure - 100.0))
+            time.sleep(0.02)
+        assert worst <= proc.BAND_MMHG + 1.0
+        assert fake.pump > 0 and fake.valves == V3
+        holder.stop()
+        assert not holder.running and fake.pump == 0 and holder.failure is None
+
+
+def test_max_target_follows_sensor():
+    assert proc.max_target("0.6.0-5100") == proc.MAX_TARGET_5100_MMHG
+    assert proc.max_target("0.6.0-7025") == proc.MAX_TARGET_MMHG

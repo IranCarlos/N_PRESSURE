@@ -273,6 +273,17 @@ class FakeDevice:
                 struct.pack("<2I", 500, 38) + bytes([1])
         if cmd == 0x0160:
             return bytes([0]) if idle else bytes([5])
+        if cmd == 0x0170:
+            if data != b"APAGAR":
+                return bytes([3])
+            if not idle:
+                return bytes([5])
+            gone = [name for name in self.card.files if name.startswith("/tests/")]
+            for name in gone:
+                del self.card.files[name]
+            self.card.append("/tests/base_id.txt", f"T{self.card.last_id:08d}\n")
+            self.audit.append(f"ensaios apagados: {len(gone)} arquivos, ultimo T{self.card.last_id:08d}")
+            return bytes([0]) + struct.pack("<II", len(gone), self.card.last_id)
         return bytes([1])
 
     def _dirty(self) -> int:
@@ -289,7 +300,7 @@ class FakeDevice:
                     bytes([self.role]) + _SERIAL)
         if cmd == p.CMD_GET_STATUS:
             return bytes([0, self.state]) + struct.pack("<ff", self.pressure, self.setpoint) + \
-                bytes([1, 1, self.error]) + struct.pack("<I", self.card.last_id)
+                bytes([1, 1, self.error]) + struct.pack("<I", self.card.last_id) +                 struct.pack("<HHB", self.operator, self.participant, 1)
         if cmd == p.CMD_SET_SETPOINT:
             value = struct.unpack("<f", data)[0]
             if self.state != p.ST_IDLE:

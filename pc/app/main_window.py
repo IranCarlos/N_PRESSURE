@@ -5,6 +5,7 @@ Chamadas ao equipamento bloqueiam, entao rodam fora da thread da interface.
 """
 from __future__ import annotations
 
+import shutil
 from collections import deque
 from dataclasses import replace
 from datetime import date, datetime
@@ -147,6 +148,9 @@ class MainWindow(QMainWindow):
         self._polling = False
         self._rows: list[reports.TestRow] = []
         self._busy = 0
+        self._syncing = False
+        self._load_device_settings = False  # ao conectar: alvo/operador/participante do equipamento
+        self._live_result = False  # o ultimo ensaio mostrado veio do evento, nao do arquivo
         self.dev_panel = None
         self.bridge = Bridge()
         self.bridge.samples.connect(self._on_samples)
@@ -160,10 +164,12 @@ class MainWindow(QMainWindow):
         layout.addWidget(self._busy_banner())
         self.tabs = QTabWidget()
         self.tabs.addTab(self._operation_tab(), "Operação")
-        self.tabs.addTab(self._tests_tab(), "Ensaios")
+        self.tests_tab = self._tests_tab()
+        self.tabs.addTab(self.tests_tab, "Ensaios")
         self.tabs.addTab(self._reports_tab(), "Relatórios")
         self.tabs.addTab(self._integrity_tab(), "Integridade")
         layout.addWidget(self.tabs)
+        self.tabs.currentChanged.connect(self._on_tab_changed)
         self.setCentralWidget(root)
 
         self._poll = QTimer(self)
@@ -339,9 +345,12 @@ class MainWindow(QMainWindow):
         self.connect_button.setEnabled(True)
         self.connect_button.setText("Desconectar")
         self.device_label.setText(f"{self.hello.device_id}  ·  FW {self.hello.firmware}  ·  série {self.hello.serial}")
+        self.setpoint_spin.setMaximum(p.setpoint_limit(self.hello.firmware))
         base = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation))
         self.archive = Archive(base / self.hello.serial)
         self._t.clear(), self._p.clear(), self._sp.clear()
+        self._load_device_settings = True
+        self._live_result = False
         self._poll.start()
         self._poll_status()
         self._reload_tests()
@@ -421,6 +430,7 @@ class MainWindow(QMainWindow):
         form.addRow(self.test_button)
         form.addRow(self.abort_button)
         side.addWidget(test)
+        side.addWidget(self._last_test_box())
 
         self.clock_button = QPushButton("Acertar relógio pelo PC")
         self.clock_button.clicked.connect(self._set_clock)
@@ -440,6 +450,49 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.plot, 1)
         return tab
 
+    def _last_test_box(self) -> QGroupBox:
+        box = QGroupBox("Último ensaio")
+        grid = QGridLayout(box)
+        self.last_source_label = QLabel("Nenhum ensaio ainda")
+        self.last_source_label.setStyleSheet(f"color:{MUTED}")
+        grid.addWidget(self.last_source_label, 0, 0, 1, 2)
+        # Desinsuflacao em destaque: e' o tempo que o angiologista mais olha.
+        self.last_deflate_label = QLabel("--")
+        self.last_deflate_label.setStyleSheet(f"font-size:22px;font-weight:600;color:{INK}")
+        grid.addWidget(QLabel("Desinsuflação"), 1, 0)
+        grid.addWidget(self.last_deflate_label, 1, 1)
+        self.last_labels: dict[str, QLabel] = {}
+        for row, (key, name) in enumerate((("inflate", "Insuflação"), ("plateau", "Platô"), ("peak", "Pico"),
+                                           ("residual", "Residual"), ("result", "Resultado")), 2):
+            label = QLabel("--")
+            self.last_labels[key] = label
+            grid.addWidget(QLabel(name), row, 0)
+            grid.addWidget(label, row, 1)
+        return box
+
+    def _show_last_test(self, source: str, deflate_s: float, inflate_s: float, plateau_s: float, peak: float,
+                        setpoint: float, residual: float, nc: str) -> None:
+        self.last_source_label.setText(source)
+        self.last_deflate_label.setText(f"{deflate_s:.1f} s")
+        self.last_labels["inflate"].setText(f"{inflate_s:.1f} s")
+        self.last_labels["plateau"].setText(f"{plateau_s:.1f} s")
+        self.last_labels["peak"].setText(f"{peak:.1f} mmHg (alvo {setpoint:.0f})")
+        self.last_labels["residual"].setText(f"{residual:.1f} mmHg")
+        result = self.last_labels["result"]
+        result.setText(f"{nc} {reports.NC_NAMES.get(nc, '')}".strip())
+        result.setStyleSheet(f"color:{OK if nc == 'NC00' else BAD};font-weight:600")
+
+    def _show_last_from_archive(self) -> None:
+        if self._live_result:
+            return
+        rows = [r for r in self._rows if r.record is not None]
+        if not rows:
+            return
+        row = max(rows, key=lambda r: r.entry.when)
+        e, r = row.entry, row.record
+        self._show_last_test(f"{e.test_id}  ·  {e.when:%d/%m/%Y %H:%M}", r.deflate_s, r.inflate_s, r.plateau_s,
+                             r.peak, r.setpoint, r.residual, e.nc)
+
     def _poll_status(self) -> None:
         if not self.device or self._polling:
             return
@@ -458,6 +511,15 @@ class MainWindow(QMainWindow):
 
     def _show_status(self, status: p.Status) -> None:
         self.status = status
+        if self._load_device_settings:
+            # Mostra o que esta' no equipamento, nao o padrao do aplicativo.
+            self._load_device_settings = False
+            if status.setpoint > 0:
+                self.setpoint_spin.setValue(status.setpoint)
+            if status.operator:
+                self.operator_spin.setValue(status.operator)
+            if status.participant:
+                self.participant_spin.setValue(status.participant)
         self.pressure_label.setText(f"{status.pressure:.1f}")
         self.state_label.setText(p.STATE_NAMES.get(status.state, str(status.state)))
         self.target_label.setText(f"{status.setpoint:.0f} mmHg")
@@ -521,7 +583,11 @@ class MainWindow(QMainWindow):
             self._poll_status()
         elif cmd == p.EVT_TEST_DONE:
             done = p.parse_test_done(payload)
-            text = f"{done.nc_code}: {reports.NC_NAMES.get(done.nc_code, '')}. Pico {done.peak:.1f} mmHg."
+            text = (f"{done.nc_code}: {reports.NC_NAMES.get(done.nc_code, '')}. Desinsuflação {done.deflate_ms / 1000:.1f} s, "
+                    f"insuflação {done.inflate_ms / 1000:.1f} s, pico {done.peak:.1f} mmHg.")
+            self._live_result = True
+            self._show_last_test(f"Agora, {datetime.now():%H:%M:%S}", done.deflate_ms / 1000, done.inflate_ms / 1000,
+                                 done.plateau_ms / 1000, done.peak, done.setpoint, done.residual, done.nc_code)
             self.statusBar().showMessage(f"Ensaio concluído. {text}", 20000)
         elif cmd == p.EVT_AUTH_EXPIRED:
             self._close_dev()
@@ -604,12 +670,13 @@ class MainWindow(QMainWindow):
         layout.addLayout(bar)
 
         split = QSplitter(Qt.Orientation.Vertical)
-        self.table = QTableWidget(0, 8)
-        self.table.setHorizontalHeaderLabels(["Ensaio", "Data e hora", "Operador", "Alvo", "Pico", "Resultado", "Descrição", "Integridade"])
+        self.table = QTableWidget(0, 10)
+        self.table.setHorizontalHeaderLabels(["Ensaio", "Data e hora", "Operador", "Alvo", "Pico", "Desinsuflação",
+                                              "Insuflação", "Resultado", "Descrição", "Integridade"])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().hide()
-        self.table.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(8, QHeaderView.ResizeMode.Stretch)
         self.table.horizontalHeader().setResizeContentsPrecision(50)
         self.table.itemSelectionChanged.connect(self._show_selected)
         detail = QWidget()
@@ -631,20 +698,37 @@ class MainWindow(QMainWindow):
         layout.addWidget(split)
         return tab
 
+    def _on_tab_changed(self, index: int) -> None:
+        # Ao abrir a aba Ensaios, busca o que o equipamento gravou desde a ultima vez.
+        # So' com o equipamento pronto: durante um ensaio a leitura do SD disputaria a USB.
+        if self.tabs.widget(index) is self.tests_tab and self.status and self.status.state == p.ST_IDLE:
+            self._sync()
+
+    def tests_erased(self) -> None:
+        """Depois do apagamento no equipamento: some a copia local e relê o cartao."""
+        if self.archive:
+            shutil.rmtree(self.archive.local("/tests"), ignore_errors=True)
+        self._rows = []
+        self._fill_table()
+        self._sync()
+
     def _sync(self) -> None:
         device, archive = self.device, self.archive
-        if not device or not archive:
+        if not device or not archive or self._syncing:
             return
+        self._syncing = True
         self.sync_button.setEnabled(False)
         self._begin_busy("Lendo registros do equipamento")
 
         def done(_) -> None:
+            self._syncing = False
             self._end_busy()
             self.statusBar().showMessage("Registros atualizados.", 5000)
             self._apply_state()
             self._reload_tests()
 
         def failed(exc: Exception) -> None:
+            self._syncing = False
             self._end_busy()
             self._apply_state()
             self._show_error(exc)
@@ -663,6 +747,7 @@ class MainWindow(QMainWindow):
         def done(loaded: tuple[IntegrityResult, list[reports.TestRow]]) -> None:
             self.integrity, self._rows = loaded
             self._fill_table()
+            self._show_last_from_archive()
             self._show_integrity(self.integrity)
             self._end_busy()
 
@@ -686,13 +771,15 @@ class MainWindow(QMainWindow):
         self.table.setRowCount(len(rows))
         for i, row in enumerate(rows):
             e = row.entry
-            values = [e.test_id, f"{e.when:%d/%m/%Y %H:%M:%S}", e.operator, f"{e.setpoint:.0f}", f"{e.peak:.1f}", e.nc,
+            r = row.record
+            values = [e.test_id, f"{e.when:%d/%m/%Y %H:%M:%S}", e.operator, f"{e.setpoint:.0f}", f"{e.peak:.1f}",
+                      f"{r.deflate_s:.1f} s" if r else "", f"{r.inflate_s:.1f} s" if r else "", e.nc,
                       reports.NC_NAMES.get(e.nc, ""), row.integrity]
             for col, value in enumerate(values):
                 item = QTableWidgetItem(value)
-                if col == 5:
-                    item.setForeground(QColor(OK if e.conforming else BAD))
                 if col == 7:
+                    item.setForeground(QColor(OK if e.conforming else BAD))
+                if col == 9:
                     item.setForeground(QColor(VERDICT_COLORS[row.integrity]))
                 self.table.setItem(i, col, item)
         self.table.resizeColumnsToContents()
@@ -710,9 +797,9 @@ class MainWindow(QMainWindow):
         e, r = row.entry, row.record
         lines = [f"{e.test_id}  ·  {e.when:%d/%m/%Y %H:%M:%S}", f"{e.nc}: {reports.NC_NAMES.get(e.nc, '')}"]
         if r:
-            lines += [f"Participante {r.participant}, ciclo C{r.cycle}", f"Alvo {r.setpoint:.1f}, pico {r.peak:.1f} mmHg",
+            lines += [f"Desinsuflação {r.deflate_s:.1f} s", f"Insuflação {r.inflate_s:.1f} s, platô {r.plateau_s:.1f} s",
+                      f"Participante {r.participant}, ciclo C{r.cycle}", f"Alvo {r.setpoint:.1f}, pico {r.peak:.1f} mmHg",
                       f"Platô médio {r.plateau_mean:.1f} ({r.plateau_min:.1f} a {r.plateau_max:.1f}) mmHg",
-                      f"Insuflação {r.inflate_s:.1f} s, platô {r.plateau_s:.1f} s", f"Descompressão {r.deflate_s:.1f} s",
                       f"Pressão residual {r.residual:.1f} mmHg"]
         lines.append(f"Integridade: {row.integrity}")
         points = self.archive.curve(e) if self.archive else []

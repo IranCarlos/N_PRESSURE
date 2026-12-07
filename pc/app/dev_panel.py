@@ -7,13 +7,14 @@ from __future__ import annotations
 
 import csv
 import threading
+import time
 from collections import deque
 from pathlib import Path
 
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox,
-                               QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QSlider,
+                               QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QSlider,
                                QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from core import dev as d
@@ -25,6 +26,7 @@ BAD, OK, WARN, MUTED = "#B3261E", "#1E7B4F", "#9A6700", "#5B6875"
 SCOPE_RATES = (50, 100, 200, 500, 1000)
 SCOPE_POINTS = 10000
 CAL_ZERO_MAX_MMHG = 3.0
+CAL_CAPTURE_TRIES = 8  # 1 s entre tentativas
 
 
 def stop_button(text: str = "Parar") -> QPushButton:
@@ -380,13 +382,15 @@ class DevPanel(QTabWidget):
     def _calibration_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        intro = QLabel("Ligue o manômetro de referência na V3. O sistema vai a cada pressão e estabiliza: "
-                       "leia o manômetro e informe o valor. São necessários ao menos 3 pontos, cobrindo 50 mmHg.")
+        intro = QLabel("Ligue o manômetro de referência na V3. O sistema vai a cada pressão e a bomba segura: "
+                       "leia o manômetro e informe o valor. São necessários ao menos 3 pontos, cobrindo 50 mmHg. "
+                       "Faça com o manguito fora do membro.")
         intro.setWordWrap(True)
         layout.addWidget(intro)
         form = QFormLayout()
         self.cal_target = QDoubleSpinBox()
-        self.cal_target.setRange(0.0, proc.MAX_TARGET_MMHG)
+        self._max_target = proc.max_target(self.window_.hello.firmware if self.window_.hello else "")
+        self.cal_target.setRange(0.0, self._max_target)
         self.cal_target.setDecimals(0)
         self.cal_target.setValue(50.0)
         self.cal_target.setSuffix(" mmHg")
@@ -413,6 +417,7 @@ class DevPanel(QTabWidget):
         self.cal_log.setReadOnly(True)
         layout.addWidget(self.cal_log, 1)
         self._cal_link: d.ManualLink | None = None
+        self._cal_holder: proc.Holder | None = None
         self._cal_refs: list[float] = []
         self._cal_update(False)
         return tab
@@ -451,19 +456,24 @@ class DevPanel(QTabWidget):
         if not link:
             return
         self._cal_update(True, busy=True)
-        ctx = proc.Context(self.device, link, self._cancel, self.tell.emit)
+        ctx = proc.Context(self.device, link, self._cancel, self.tell.emit, max_target=self._max_target)
+        holder, self._cal_holder = self._cal_holder, None
 
         def go() -> float:
+            if holder:
+                holder.stop()
             if target < 10.0:
                 link.set(0, d.ALL_VALVES)
                 ctx.wait(5.0)
                 return ctx.check()
             link.set(0, d.V3)
-            return proc.go_to_pressure(ctx, target, keep_valves=d.V3)
+            new_holder, pressure = proc.go_and_hold(ctx, target, keep_valves=d.V3)
+            self._cal_holder = new_holder
+            return pressure
 
         def done(pressure: float) -> None:
             self._cal_update(True)
-            self.cal_log.appendPlainText(f"Estabilizado em {pressure:.1f} mmHg. Leia o manômetro e capture.")
+            self.cal_log.appendPlainText(f"Bomba segurando em {pressure:.1f} mmHg. Leia o manômetro e capture.")
 
         def failed(exc: Exception) -> None:
             self._cal_update(self._cal_link is not None)
@@ -483,7 +493,18 @@ class DevPanel(QTabWidget):
         def failed(exc: Exception) -> None:
             self.cal_log.appendPlainText(f"Não capturado: {exc}")
 
-        self.window_.run(lambda: self.session.cal_point(reference), done, failed)
+        def capture() -> d.CalPoint:
+            # A bomba segurando ainda balanca uns segundos depois de chegar: tenta de novo.
+            for attempt in range(CAL_CAPTURE_TRIES):
+                try:
+                    return self.session.cal_point(reference)
+                except d.NotStable:
+                    if attempt == CAL_CAPTURE_TRIES - 1:
+                        raise
+                    time.sleep(1.0)
+            raise AssertionError("inalcancavel")
+
+        self.window_.run(capture, done, failed)
 
     def _cal_apply(self) -> None:
         # Sem ponto em zero a reta so' vale na faixa medida: a primeira calibracao real
@@ -510,9 +531,12 @@ class DevPanel(QTabWidget):
 
     def _cal_finish(self, abort: bool) -> None:
         link, self._cal_link = self._cal_link, None
+        holder, self._cal_holder = self._cal_holder, None
         self._cal_update(False)
 
         def finish() -> None:
+            if holder:
+                holder.stop()
             if abort:
                 self.session.cal_abort()
             if link:
@@ -597,7 +621,8 @@ class DevPanel(QTabWidget):
         layout = QVBoxLayout(tab)
         row = QHBoxLayout()
         for text, handler in (("Atualizar", self._load_diag), ("Autoteste", self._selftest), ("Log de auditoria", self._audit_log),
-                              ("Medir atraso da bomba", self._tlag), ("Reiniciar equipamento", self._reboot)):
+                              ("Medir atraso da bomba", self._tlag), ("Reiniciar equipamento", self._reboot),
+                              ("Apagar ensaios", self._erase_tests)):
             button = QPushButton(text)
             button.clicked.connect(handler)
             row.addWidget(button)
@@ -655,3 +680,28 @@ class DevPanel(QTabWidget):
     def _reboot(self) -> None:
         if QMessageBox.question(self, "Reiniciar", "Reiniciar o equipamento agora?") == QMessageBox.StandardButton.Yes:
             self._run(self.session.reboot, lambda _: self.tell.emit("Equipamento reiniciando."))
+
+    def _erase_tests(self) -> None:
+        """Confirmacao dupla: aviso e depois digitar APAGAR."""
+        if not self._idle():
+            return
+        if QMessageBox.warning(
+                self, "Apagar ensaios",
+                "Apagar TODOS os ensaios e curvas do cartão do equipamento e a cópia deste computador?\n\n"
+                "Não há como desfazer. Os logs de eventos, erros e auditoria ficam, e a auditoria registra o "
+                "apagamento. A numeração dos ensaios continua do último número.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:
+            return
+        text, ok = QInputDialog.getText(self, "Apagar ensaios", "Para confirmar, digite APAGAR:")
+        if not ok or text.strip() != d.TESTS_ERASE_CONFIRM.decode():
+            self.tell.emit("Apagamento cancelado.")
+            return
+
+        def done(result: tuple[int, int]) -> None:
+            files, last_id = result
+            self.diag_text.setPlainText(f"Ensaios apagados: {files} arquivos.\n"
+                                        f"O próximo ensaio será T{last_id + 1:08d}.")
+            self.window_.tests_erased()
+
+        self._run(self.session.erase_tests, done)
