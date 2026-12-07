@@ -1854,3 +1854,94 @@ Instalador do app (2026-10-31): `pc/installer/build.py` gera `nPressure-Setup-0.
 Setup), sem exigir administrador, Windows 10 1809 ou mais novo, 64 bits. Instalar, `--check` com ambiente reduzido e
 desinstalar passaram nesta maquina; chave DEV ausente nos 314 arquivos. TODO(BANCADA): testar em Windows limpo
 (Sandbox ativado, pendente de reinicio) e com o equipamento. Executavel sem assinatura digital: SmartScreen avisa.
+
+## Bomba e V1 maiores, V2 removida (2026-12-06)
+
+Hardware novo (usuario): bomba de vazao maior, V1 de exaustao maior, V2 retirada; V3 segue para o manometro.
+Caracterizacao no manguito grande no copo (`build/bench/bomba_nova_manguito_grande_*`): 0 -> 120 mmHg em 2,7 s a
+100%; bomba a 15% ja' sobe ~20 mmHg/s; pulso de 10 ms na V1 tira 13-28 mmHg (8 ms derrubou ~40 mmHg em ciclo).
+Com a bomba parada e tudo fechado o circuito perde ~7 mmHg/s a 95, ~2,5 a 70 e quase nada a 10 mmHg (antes
+0,3-0,6). Com a bomba girando a poucos %, a perda some: o platô a 100 mmHg se mantem com 1-5% de potencia. Isso
+aponta retorno pela bomba parada (sem retencao), nao a V1. Decisao do usuario: calibrar assim mesmo.
+Firmware: todo alivio na V1 (regulacao e rotina de ir a' pressao, pulso de 10 ms); manutencao continua
+(`manut.continua`, `manut.kp`, `manut.ki`, ids 0x0410-0x0412): perto do alvo a bomba fica num PI de pressao, V1 so'
+com excesso >= `valv.grossa`; E013 quando a bomba satura abaixo da banda por `vaz.janela`. Pico fora do platô pela
+pressao do PI (0,15 s): cada curso do embolo salta ~5 mmHg na tubulacao junto do sensor. P_MAX_ABS segue bruto.
+Gravado na EEPROM: valv.grossa=15, valv.pulso_min=8 (padroes de manut.* = 1 / 0,02 / 0,02).
+Bateria 60/80/100/120/150 x2, plato 8 s: 10 de 10 NC00, insuflacao 1,1-2,8 s, desinsuflacao 0,68-1,35 s,
+residual 2,1-3,1 mmHg, nenhum pulso de V1.
+GET_STATUS ganha operador, participante e medida (22 bytes; o app aceita os 17 antigos). IHM: resultado mostra a
+desinsuflacao primeiro, em decimos de segundo. App: le a configuracao do equipamento ao conectar, painel "Ultimo
+ensaio" na barra lateral e colunas de desinsuflacao/insuflacao na tabela de ensaios.
+TODO(DECISAO): o teste de vazamento mede com a bomba parada e vai reprovar sempre com este circuito (~5 mmHg/s a
+100 mmHg). A rotina de ir a' pressao (verificacao de calibracao, calibracao do app) levou 81 s e terminou em 92 com
+alvo 100: precisa segurar a pressao com a bomba, como o plato. Nao alterada.
+TODO(BANCADA): manguito pequeno e membro com a bomba nova; calibracao do sensor nao foi refeita (nao depende da
+bomba).
+Perna do usuario (2026-12-06), mesmo firmware, plato 6 s: 60/80/100/120 mmHg, 4 de 4 NC00; insuflacao 0,7-2,1 s,
+desinsuflacao 0,54-1,00 s, residual 1,8-3,2 mmHg, pico <= 104,5% (60 mmHg) e <= 102,5% nos demais, nenhum pulso de V1.
+A 60 mmHg houve uma saida do plato nos primeiros 2 s (bruto 53-68 com pulso e cursos do embolo; media 60 +-0,5).
+
+### Apagar os ensaios do cartao (2026-12-06)
+
+Pedido do usuario: limpar os ensaios de bancada antes do uso clinico. Comando `TESTS_ERASE` (0x0170, so' DEV,
+acrescimo ao Apendice A), payload ASCII `APAGAR` como trava; so' com o equipamento parado. Apaga `/tests` inteiro
+(registros, curvas e index.csv); `/logs` fica, e o log de auditoria grava "ensaios apagados (DEV): N arquivos,
+ultimo Txxxxxxxx". O maior ID vai para `/tests/base_id.txt`, lido junto com o index.csv no boot: a numeracao continua
+sem reutilizar IDs. As linhas REC do log de eventos dos ensaios apagados continuam la' (a verificacao do app so'
+percorre o indice, entao nao acusa falta). App: botao "Apagar ensaios" na aba Diagnostico com confirmacao dupla
+(aviso e digitar APAGAR); depois apaga a copia local daquele numero de serie e sincroniza de novo.
+Testes: host (USER recusado, trava errada/curta recusada, resposta de 9 bytes) e GUI com o simulador.
+TODO(BANCADA): executar no equipamento real (apaga os ensaios de bancada do cartao).
+
+### Proximo paciente automatico e sessao lembrada (2026-12-06)
+
+Pedido do usuario: nao reconfigurar a cada paciente nem a cada vez que liga. Ao fechar a 3a medida valida o
+paciente avanca sozinho (P005 -> P006, medida 1); o popup diz "P005 concluido. Proximo: P006" e oferece
+"Refazer P005" (volta ao paciente e recomeca as 3) ou OK; fecha sozinho em 8 s, e o pedal ja' comeca o proximo.
+Substitui "Refazer bateria / Outro paciente" e a regra antiga "pedal com a pergunta aberta refaz a bateria".
+Operador, paciente e medida da serie vao para a EEPROM (registro A/B de 20 B em 0x0A80/0x0AC0, magic "SESS",
+seq e CRC32), gravados so' quando mudam (~3 paginas por paciente) e restaurados ao fim da tela de boot.
+Medida fora de 1..3 no registro recomeca a serie; sem registro valido fica 0/0 como antes.
+Testes: host `test_ui_series` (avanco, refazer uma vez so', refazer some ao iniciar o proximo, sobrevive ao
+desligar, sem gravacao repetida). Simulador de PC compila.
+Risco conhecido (ja' existia): a EEPROM nao tem mutex; uiTask (sessao, Ajustes), usbProto (PARAM_COMMIT) e
+calibracao gravam por tarefas diferentes. Todas so' com o equipamento parado e por acao humana.
+TODO(BANCADA): desligar e ligar no meio de um paciente e conferir operador/paciente/medida.
+
+### Sensor MPXV5100GP (ate' 300 mmHg) e troca de sensor no boot (2026-12-06)
+
+O usuario montou o MPXV5100GP. A escolha continua na compilacao (`pressure_sensor_model.h`), agora com presets
+proprios: `cmake --preset Debug-5100` / `cmake --build --preset Debug-5100` (saida `build/Debug-5100/`); `Debug` e
+`Release` ficam fixos no MPXV7025DP. A versao do firmware leva o sensor ("0.6.0-5100" / "0.6.0-7025"): vai no HELLO
+e em cada registro de ensaio. O app abre a faixa do alvo ate' 300 quando a versao termina em "-5100" (o firmware
+recusa acima do limite de qualquer jeito).
+Troca no boot (`Core/App/Cal_Port/Src/sensor_change.c`): a EEPROM guarda o modelo com que calibracao e limites
+foram feitos (0x0B00, magic "SSNR", CRC32). Modelo diferente do compilado -> calibracao volta a' de fabrica,
+seg.p_max_abs / limite.setpoint_max / limite.setpoint_alerta voltam ao padrao do sensor novo (ordem que respeita
+setpoint_max < p_max_abs), tudo gravado, e o log de auditoria registra "SENS Sensor trocado: A -> B" quando o SD
+monta. Sem registro do modelo e com dados gravados, o anterior e' o MPXV7025DP (unico ate' aqui). O modelo novo
+so' e' gravado se parametros e calibracao gravaram; falhando, repete no proximo boot e o log diz FALHA.
+Testes: host `test_sensor_change` nos dois sensores (troca, mesmo sensor, EEPROM nova, sem registro).
+TODO(BANCADA): calibrar o MPXV5100GP com o manometro (o de fabrica so' usa a curva nominal; offset do datasheet
+0,088-0,313 V), conferir E001 a 320, ensaios em 200/250/300 mmHg no manguito grande (bomba, V1, tempos), e o
+sensor no membro so' depois disso.
+
+### Calibracao com a bomba segurando e V3 esvaziando sempre (2026-12-06)
+
+Ponto de calibracao com a bomba nova: a rotina antiga (rajadas e bomba parada) perde ~5 mmHg/s pelo retorno da
+bomba. App 0.9.2: `procedures.go_and_hold` sobe a 100% e segura com PI na bomba (2 %/mmHg, 2 %/(mmHg.s), filtro
+0,15 s, mesmo do plato do firmware) ate' `Holder.stop()`; a aba Calibracao usa isso, e a captura tenta de novo
+ate' 8x (1 s) quando o firmware responde "ainda variando" (desvio > 1 mmHg). Limite dos pontos pelo sensor:
+170 (7025) ou 290 (5100, E001 em 320). Bancada, MPXV5100GP, manguito grande no copo, V3 + manometro:
+100/150/200/250/290 mmHg prontos em 7,6-21 s, media a +-0,1 do alvo, bomba 2-7%, ondulacao do embolo -3/+5 mmHg,
+captura aceita (desvio 0,48-0,95; 150 na 2a tentativa).
+Bug achado pelo usuario: com a V3 sem acompanhar o ensaio (padrao), o IDLE fechava a V3 na hora e ignorava os
+10 s de esvaziamento armados ao sair do manual/calibracao/servico: o manometro ficava preso na ultima pressao.
+Agora o esvaziamento vale nos dois modos (control_loop.c).
+Primeira gravacao do firmware 5100 desta sessao foi parar na placa de outro projeto que estava no ST-Link
+(usuario avisou); conferir o "Device name" antes de gravar.
+Calibracao do MPXV5100GP pelo usuario (app 0.9.2, manguito no copo, pontos 0-290): REPROVADA por linearidade
+(motivo 6, residuo 2,23 mmHg > cal.linearidade_max 2,0). Nada gravado: segue a calibracao de fabrica (curva nominal).
+Usuario: acima de 150 mmHg o manometro fica ~5 mmHg abaixo do valor do equipamento; decisao do usuario: deixar
+assim por ora. TODO(DECISAO): recalibrar (outro manometro ou cal.linearidade_max) antes do uso clinico acima de 150.
