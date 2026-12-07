@@ -27,7 +27,11 @@
  * incluir sem inverter a direcao App -> Services -> Bsp -> HAL.
  */
 
-#define FIRMWARE_VERSION "0.6.0"
+#include "pressure_sensor_model.h"
+
+/* O sufixo diz para qual sensor o firmware foi compilado ("0.6.0-5100"): vai
+ * em cada registro de ensaio e no HELLO (campo de 12 bytes). */
+#define FIRMWARE_VERSION "0.6.0-" PRESSURE_SENSOR_SHORT
 #define DEVICE_ID        "myPRESSURE NP001"
 
 #endif /* FW_VERSION_H */

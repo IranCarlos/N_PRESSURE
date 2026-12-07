@@ -46,6 +46,9 @@ run test_params test/host/test_params.c Core/Services/Params/Src/params.c \
 run test_params_5100 -DPRESSURE_SENSOR_MODEL=PRESSURE_SENSOR_MPXV5100GP \
     test/host/test_params.c Core/Services/Params/Src/params.c \
     Core/Services/Control_Core/Src/control_core.c
+SC_INC="-Itest/host/stub_hal -ICore/App/Cal_Port/Inc -ICore/Services/EEPROM/Inc"
+run test_sensor_change $SC_INC test/host/test_sensor_change.c Core/App/Cal_Port/Src/sensor_change.c     Core/Services/Params/Src/params.c Core/Services/Control_Core/Src/control_core.c     Core/Services/Calibration/Src/calibration.c
+run test_sensor_change_5100 -DPRESSURE_SENSOR_MODEL=PRESSURE_SENSOR_MPXV5100GP $SC_INC     test/host/test_sensor_change.c Core/App/Cal_Port/Src/sensor_change.c     Core/Services/Params/Src/params.c Core/Services/Control_Core/Src/control_core.c     Core/Services/Calibration/Src/calibration.c
 run test_usb_proto_policy test/host/test_usb_proto_policy.c Core/Services/UsbProto/Src/usb_proto_policy.c
 run test_usb_rx_ring test/host/test_usb_rx_ring.c Core/Services/UsbProto/Src/usb_rx_ring.c
 run test_hmac_sha256 test/host/test_hmac_sha256.c Core/Services/UsbProto/Src/hmac_sha256.c \

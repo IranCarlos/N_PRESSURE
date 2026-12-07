@@ -176,6 +176,20 @@ extern "C" {
 #define EEPROM_ADDR_CAL_B                          (0x0A40U)
 #define EEPROM_CAL_SLOT_SIZE                       (0x0040U)
 
+/* ---- 2026-12: ultimo operador/paciente/medida da IHM ----------------------
+ * Mesmo esquema A/B, registro de 20 B (magic, seq, operador, paciente,
+ * medida, CRC32), uma pagina por copia. Perder as duas so' volta a 0. */
+#define EEPROM_ADDR_SESSION_A                      (0x0A80U)
+#define EEPROM_ADDR_SESSION_B                      (0x0AC0U)
+#define EEPROM_SESSION_MAGIC_VALUE                 (0x53455353U) /* "SESS" */
+#define EEPROM_SESSION_RECORD_LEN                  (20U)
+
+/* ---- 2026-12: modelo do sensor com que a calibracao/limites foram feitos --
+ * magic u32, modelo u32 (PRESSURE_SENSOR_*), CRC32 dos 8 primeiros. */
+#define EEPROM_ADDR_SENSOR_MODEL                   (0x0B00U)
+#define EEPROM_SENSOR_MAGIC_VALUE                  (0x524E5353U) /* "SSNR" */
+#define EEPROM_SENSOR_RECORD_LEN                   (12U)
+
 #ifdef __cplusplus
 }
 #endif

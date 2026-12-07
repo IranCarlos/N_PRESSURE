@@ -71,6 +71,7 @@ extern "C" {
 #define USB_PROTO_CMD_SELFTEST         (0x0140U) /* D   - Fase 7.9 */
 #define USB_PROTO_CMD_GET_DIAG         (0x0150U) /* D   - Fase 7.9 */
 #define USB_PROTO_CMD_REBOOT           (0x0160U) /* D   - Fase 7.9 */
+#define USB_PROTO_CMD_TESTS_ERASE      (0x0170U) /* D   - 2026-12 (acrescimo ao Apendice A) */
 
 /* Apêndice A: status (1o byte do payload de toda RSP). */
 typedef enum {
@@ -103,6 +104,12 @@ typedef struct {
     uint8_t  sd_mounted;
     uint8_t  active_error; /* valor numerico de ControlCore_Error_t */
     uint32_t cycle_number;
+    /* Sessao em uso na IHM (2026-12): o app mostra a configuracao do
+     * equipamento ao conectar. 0 = ainda nao definido. Vem depois dos campos
+     * antigos: um app anterior le so' os 17 bytes do inicio. */
+    uint16_t operator_id;
+    uint16_t participant_id;
+    uint8_t  measure;      /* medida da serie, 1..3 */
 } UsbProtoStatusSnapshot_t;
 
 /* Fase 7.3: data/hora decodificada de SET_DATETIME (ja' validada pelo
@@ -326,7 +333,13 @@ typedef struct {
  *                   Nao aciona bomba nem valvulas.
  * REBOOT    req: -  rsp: status (ESTADO_INVALIDO fora de STANDBY); o reset vem
  *                   depois da resposta e do registro no log.
+ * TESTS_ERASE req: "APAGAR" (6 B ASCII, trava contra envio acidental)
+ *             rsp: status (ESTADO_INVALIDO fora de STANDBY, ERRO_SD), arquivos
+ *                  apagados u32, ultimo ID mantido u32. Apaga /tests inteiro; os
+ *                  logs ficam e o log de auditoria registra o apagamento.
  */
+#define USB_PROTO_TESTS_ERASE_CONFIRM     "APAGAR"
+#define USB_PROTO_TESTS_ERASE_CONFIRM_LEN (6U)
 #define USB_PROTO_DIAG_TASKS        (8U)
 #define USB_PROTO_DIAG_RSP_LEN      (68U)
 #define USB_PROTO_SELFTEST_SD       (1U << 0)
@@ -357,6 +370,7 @@ typedef struct {
     void    (*get)(UsbProtoDiag_t *out);
     uint8_t (*selftest)(uint8_t *fail_mask, float *pressure_mmhg);
     uint8_t (*reboot)(void);
+    uint8_t (*erase_tests)(uint32_t *files, uint32_t *last_id);
 } UsbProtoDiagOps_t;
 
 #define USB_PROTO_PARAM_LIST_MAX (16U)

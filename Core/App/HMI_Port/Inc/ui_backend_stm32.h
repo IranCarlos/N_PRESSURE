@@ -32,6 +32,11 @@ void UiBackendStm32_Bind(SystemRuntime_t * runtime, SystemConfig_t * config);
  * para a uiTask aplicar via UiBackend_PollRemoteSession(). Nao bloqueia. */
 void UiBackendStm32_PostRemoteSession(uint16_t operator_id, uint16_t participant_id);
 
+/* Chamada por OUTRA tarefa (usbProtoTask, GET_STATUS): sessao em uso na IHM.
+ * Campos de 16 bits lidos sem trava: cada um e' atomico no Cortex-M7. */
+void UiBackendStm32_GetSession(uint16_t *operator_id, uint16_t *participant_id,
+                               uint16_t *cycle_number, uint8_t *measure);
+
 /* Chamada pela usbProtoTask apos START_TEST aceito: a uiTask toca o aviso
  * sonoro (UiBackend_PollRemoteStart). Nao bloqueia o USB. */
 void UiBackendStm32_PostRemoteStart(void);

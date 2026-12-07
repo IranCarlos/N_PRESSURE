@@ -23,7 +23,8 @@
 #define PT_BURST_MARGIN_MMHG    (8.0f)
 #define PT_BURST_GAIN_START     (33.0f)  /* mmHg/s */
 #define PT_BURST_GAIN_MIN       (5.0f)
-#define PT_VENT_MS              (60u)
+/* V1 maior (2026-12): 10 ms ja' tira ~13-28 mmHg no manguito grande. */
+#define PT_VENT_MS              (10u)
 
 typedef enum {
     PT_PHASE_SETTLE = 0,

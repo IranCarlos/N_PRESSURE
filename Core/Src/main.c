@@ -61,6 +61,7 @@
 #include "app_event_log.h"
 #include "params.h"
 #include "cal_manager.h"
+#include "sensor_change.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -1013,6 +1014,9 @@ int main(void)
     {
       Cal_Record_t cal;
       g_cal_loaded = EEPROM_Storage_LoadCal(&cal);
+      // 2026-12: sensor trocado desde a ultima vez -> calibracao de fabrica
+      // e limites do sensor novo (registro no log quando o SD montar).
+      (void)SensorChange_Check(&cal, (uint8_t)((g_params_loaded != 0u) || (g_cal_loaded != 0u)));
       CalManager_Init(&g_bringup_sys_cfg.sensor_cal, &cal);
     }
 #endif
@@ -2224,6 +2228,7 @@ void StartAppTask(void *argument)
     g_storage_stats = StorageTask_GetStats();
 #if BRINGUP_ENABLE_CONTROL
     AppEventLog_Poll(); // Fase 7.4: registra estado/erros/SD/fim de ensaio
+    SensorChange_PollLog(); // 2026-12: troca de sensor detectada no boot
 #endif
 #endif
     Supervisor_CheckIn(SUPERVISOR_TASK_APP);
@@ -2322,7 +2327,12 @@ void StartUsbProtoTask(void *argument)
               snap.sd_mounted = 0U;
 #endif
               snap.active_error = (uint8_t)g_control_last_error;
-              snap.cycle_number = 0U; /* ainda nao rastreado - ver Fase 7.3/9 */
+              {
+                uint16_t cycle = 0U;
+
+                UiBackendStm32_GetSession(&snap.operator_id, &snap.participant_id, &cycle, &snap.measure);
+                snap.cycle_number = cycle;
+              }
               fill_weak_random_nonce(challenge_random); /* so' usado se cmd==AUTH_CHALLENGE */
               ctx.status = &snap;
               ctx.device_serial = g_device_serial;

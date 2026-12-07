@@ -28,6 +28,7 @@
 #include "buzzer.h"
 #include "fw_version.h"
 #include "cal_manager.h"
+#include "ui_session.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -218,6 +219,17 @@ bool UiBackend_ConsumeUserButton(void)
     return true;
 }
 
+void UiBackendStm32_GetSession(uint16_t *operator_id, uint16_t *participant_id,
+                               uint16_t *cycle_number, uint8_t *measure)
+{
+    const UiSession_t *s = UiSession_Get();
+
+    *operator_id = s->operator_id;
+    *participant_id = s->participant_id;
+    *cycle_number = s->cycle_number;
+    *measure = s->measure;
+}
+
 void UiBackendStm32_PostRemoteSession(uint16_t operator_id, uint16_t participant_id)
 {
     s_remote_session_ids = ((uint32_t)operator_id << 16) | (uint32_t)participant_id;
@@ -301,7 +313,8 @@ bool UiBackend_PollCycleResult(UiCycleResult_t * out)
     out->setpoint_mmhg = (int32_t)m.setpoint_mmhg;
     out->peak_mmhg = (int32_t)m.peak_mmhg;
     out->overshoot_mmhg = (int32_t)overshoot;
-    out->inflate_time_s = (int32_t)m.inflate_time_s;
+    out->inflate_time_ds = (int32_t)((stats->inflate_time_ms + 50u) / 100u);
+    out->deflate_time_ds = (int32_t)((stats->deflate_time_ms + 50u) / 100u);
     out->conforme = (nc == CYCLE_NC00_CONFORME);
     CycleRecord_NcCodeToString(nc, out->nc_code, (uint32_t)sizeof(out->nc_code));
     return true;
@@ -348,6 +361,17 @@ void UiBackend_ExitConfigMode(void)
 void UiBackend_StartLeakTest(void)
 {
     ControlLoop_StartLeakTest();
+}
+
+bool UiBackend_LoadSession(uint16_t * operator_id, uint16_t * participant_id, uint8_t * measure)
+{
+    return EEPROM_Storage_LoadSession(operator_id, participant_id, measure) != 0u;
+}
+
+void UiBackend_SaveSession(uint16_t operator_id, uint16_t participant_id, uint8_t measure)
+{
+    /* Falhando, a sessao segue na RAM; so' o proximo boot volta ao valor anterior. */
+    (void)EEPROM_Storage_SaveSession(operator_id, participant_id, measure);
 }
 
 void UiBackend_SetUnit(UiUnit_t unit)

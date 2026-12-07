@@ -61,9 +61,9 @@
  * demorar a reequalizar, aumentar RELIEF_SETTLE_MS.
  */
 #define CONTROL_CORE_RELIEF_ON_FRACTION     (0.5f)
-/* Curva de bancada 2026-10-31 (manguito grande): V2 tira ~0,03 mmHg/ms depois
- * de ~25 ms de atraso; o menor pulso da V1 ja' tira ~8 mmHg, mais que a banda.
- * Por isso a regulacao fina e' na V2 e a V1 fica para excesso grande. */
+/* Ate' 2026-11 a regulacao fina era na V2 (~0,03 mmHg/ms) e a V1 so' no excesso
+ * grande. A V2 foi removida (2026-12): todo pulso e' na V1. Acima de
+ * valv.grossa o pulso e' o minimo e nao entra no aprendizado. */
 #define CONTROL_CORE_RELIEF_MS_PER_MMHG     (30.0f)
 #define CONTROL_CORE_RELIEF_COARSE_MMHG     (10.0f)
 #define CONTROL_CORE_RELIEF_DEAD_MS         (25u)
@@ -143,6 +143,22 @@
  * Atenua ~5x um pulso de 75 bpm. P_MAX_ABS continua na leitura bruta. */
 #define CONTROL_CORE_HOLD_MEAN_TAU_S        (0.6f)
 
+/*
+ * Manutencao continua (2026-12). Bomba maior e V1 maior: um pulso de 8 ms na V1
+ * derruba ~40 mmHg no manguito grande, e o circuito perde ~5 mmHg/s a 100 mmHg
+ * com tudo fechado (decisao do usuario: calibrar assim). Parar a bomba entre
+ * rajadas deixa a pressao cair mais que a banda antes de estabilizar. Perto do
+ * alvo a bomba fica ligada num PI sobre a pressao filtrada (o embolo ondula a
+ * leitura em +-3 mmHg); a V1 so' abre com excesso >= valv.grossa, no pulso
+ * minimo. O integral do fim do plato e' a partida do ciclo seguinte. E013: bomba
+ * no maximo e pressao abaixo da banda por vaz.janela.
+ */
+#define CONTROL_CORE_HOLD_CONTINUOUS        (1u)
+#define CONTROL_CORE_HOLD_KP                (0.02f)
+#define CONTROL_CORE_HOLD_KI                (0.02f)
+#define CONTROL_CORE_CONT_TAU_S             (0.15f)
+#define CONTROL_CORE_CONT_SAT_POWER         (0.98f)
+
 static void safe_actuators(ControlCore_Actuators_t *out, float pump,
                            uint8_t v1, uint8_t v2, uint8_t v3)
 {
@@ -209,6 +225,9 @@ void ControlCore_DefaultTuning(ControlCore_TuningConfig_t *t)
     t->relief_coarse_mmhg  = CONTROL_CORE_RELIEF_COARSE_MMHG;
     t->relief_dead_ms      = CONTROL_CORE_RELIEF_DEAD_MS;
     t->hold_settle_ms      = CONTROL_CORE_HOLD_SETTLE_MS;
+    t->hold_continuous     = CONTROL_CORE_HOLD_CONTINUOUS;
+    t->hold_kp             = CONTROL_CORE_HOLD_KP;
+    t->hold_ki             = CONTROL_CORE_HOLD_KI;
 }
 
 void ControlCore_Init(ControlCore_t *cc, SystemConfig_t *cfg, SystemRuntime_t *runtime,
@@ -253,6 +272,8 @@ void ControlCore_StartInflation(ControlCore_t *cc)
         cc->hold_recover_ms = 0u;
         cc->reg_pump_off_ms = 0u;
         cc->cancel_pending = 0u;
+        cc->cont_active = 0u;
+        cc->cont_sat_ms = 0u;
 
         cc->plateau_bin_sum = 0.0f;
         cc->plateau_bin_ms = 0u;
@@ -635,7 +656,8 @@ static void run_rate_regulation(ControlCore_t *cc, const ControlCore_Inputs_t *i
     cc->pid_diag.relief_active = relief_on;
 
     if (relief_on != 0u) {
-        safe_actuators(out, power, cc->relief_coarse, (cc->relief_coarse == 0u) ? 1u : 0u, 0u);
+        /* V2 removida do equipamento (2026-12): todo alivio e' na V1. */
+        safe_actuators(out, power, 1u, 0u, 0u);
     } else {
         safe_actuators(out, power, 0u, 0u, 0u);
     }
@@ -804,10 +826,73 @@ static void run_pid_iteration(ControlCore_t *cc, const ControlCore_Inputs_t *in,
     safe_actuators(out, pump_power, relief_on, 0u, 0u);
 }
 
+/** @brief PI continuo de pressao + V1 so' para excesso grande (ver
+ *         CONTROL_CORE_CONT_*). Chamado depois da aproximacao rapida, em
+ *         INFLATING/STABILIZING/STABILIZED. */
+static void run_continuous(ControlCore_t *cc, const ControlCore_Inputs_t *in,
+                           ControlCore_Actuators_t *out)
+{
+    const ControlCore_TuningConfig_t *t = &cc->tuning;
+    float dt_s = (float)in->dt_ms / 1000.0f;
+    float setpoint = cc->runtime->setpoint_mmhg;
+    float error_mmhg;
+    float power = 0.0f;
+
+    if (cc->cont_active == 0u) {
+        cc->cont_active = 1u;
+        cc->cont_p_mmhg = cc->p_filt_mmhg;
+        cc->cont_i = cc->cont_i_learned;
+    } else if (dt_s > 0.0f) {
+        cc->cont_p_mmhg += (cc->runtime->pressure_display - cc->cont_p_mmhg) *
+                           (dt_s / (CONTROL_CORE_CONT_TAU_S + dt_s));
+    } else {
+        /* dt = 0: nada a filtrar */
+    }
+    error_mmhg = setpoint - cc->cont_p_mmhg;
+
+    if (cc->relief_open != 0u) {
+        cc->relief_on_ms += in->dt_ms;
+        if (cc->relief_on_ms >= cc->relief_pulse_ms) {
+            cc->relief_open = 0u;
+            cc->relief_off_ms = 0u;
+        }
+    } else if (cc->relief_off_ms < t->relief_settle_ms) {
+        cc->relief_off_ms += in->dt_ms;
+    } else if ((-error_mmhg) >= t->relief_coarse_mmhg) {
+        cc->relief_pulse_ms = t->relief_pulse_min_ms;
+        cc->relief_open = 1u;
+        cc->relief_on_ms = 0u;
+    } else {
+        /* sem excesso grande: so' a bomba regula */
+    }
+
+    if (relief_window_active(cc) == 0u) {
+        /* anti-windup: longe do alvo o proporcional ja' satura */
+        if (fabsf(error_mmhg) <= t->approach_zone_mmhg) {
+            cc->cont_i += t->hold_ki * error_mmhg * dt_s;
+        }
+        if (cc->cont_i > 1.0f) { cc->cont_i = 1.0f; }
+        if (cc->cont_i < 0.0f) { cc->cont_i = 0.0f; }
+        power = cc->cont_i + (t->hold_kp * error_mmhg);
+        if (power > 1.0f) { power = 1.0f; }
+        if (power < 0.0f) { power = 0.0f; }
+    }
+
+    cc->pid_diag.error_mmhg = error_mmhg;
+    cc->pid_diag.pump_power_pid = power;
+    cc->pid_diag.pump_power_final = power;
+    cc->pid_diag.floor_applied = 0u;
+    cc->pid_diag.relief_active = cc->relief_open;
+    safe_actuators(out, power, cc->relief_open, 0u, 0u);
+}
+
 static void run_regulation(ControlCore_t *cc, const ControlCore_Inputs_t *in,
                            ControlCore_Actuators_t *out)
 {
-    if (cc->tuning.rate_ctrl_enable != 0u) {
+    if (cc->tuning.hold_continuous != 0u) {
+        run_continuous(cc, in, out);
+        cc->reg_pump_off_ms = (out->pump_power > 0.0f) ? 0u : (cc->reg_pump_off_ms + in->dt_ms);
+    } else if (cc->tuning.rate_ctrl_enable != 0u) {
         run_rate_regulation(cc, in, out);
         cc->reg_pump_off_ms = (out->pump_power > 0.0f) ? 0u : (cc->reg_pump_off_ms + in->dt_ms);
     } else {
@@ -872,6 +957,10 @@ static void handle_stabilizing(ControlCore_t *cc, const ControlCore_Inputs_t *in
      * a ondulacao do embolo cruzava a banda a cada curso e reiniciava a
      * contagem de estabilizacao sem parar. */
     error_mmhg = rt->setpoint_mmhg - rt->pressure_display;
+    if ((cc->tuning.hold_continuous != 0u) && (cc->cont_active != 0u)) {
+        /* bomba ligada: a ondulacao do embolo cruzaria 2x a banda a todo curso */
+        error_mmhg = rt->setpoint_mmhg - cc->cont_p_mmhg;
+    }
     if (relief_window_active(cc) != 0u) {
         /* transitorio do pulso de alivio: leitura nao representa o manguito */
         cc->stabilizing_out_of_band_ms = 0u;
@@ -896,7 +985,7 @@ static void handle_stabilizing(ControlCore_t *cc, const ControlCore_Inputs_t *in
     if ((cc->state_elapsed_ms >= cc->cfg->stabilization.time_ms) &&
         (fabsf(error_mmhg) <= control_band(cc)) &&
         (relief_window_active(cc) == 0u) &&
-        ((cc->tuning.rate_ctrl_enable == 0u) ||
+        ((cc->tuning.rate_ctrl_enable == 0u) || (cc->tuning.hold_continuous != 0u) ||
          (cc->reg_pump_off_ms >= CONTROL_CORE_PLATEAU_SETTLE_MS))) {
         rt->state = SYSTEM_STATE_STABILIZED;
     }
@@ -922,7 +1011,9 @@ static void handle_stabilized(ControlCore_t *cc, const ControlCore_Inputs_t *in,
     float hold_power = 0.0f;
 
     safe_actuators(out, 0.0f, 0u, 0u, 0u);
-    close_relief_valve(cc);
+    if (cc->tuning.hold_continuous == 0u) {
+        close_relief_valve(cc);
+    }
 
     if (in->abort_request != 0u) {
         rt->state = SYSTEM_STATE_DEFLATING_FAST;
@@ -968,6 +1059,24 @@ static void handle_stabilized(ControlCore_t *cc, const ControlCore_Inputs_t *in,
         cc->stabilized_out_of_band_ms = 0u;
     }
 
+    if (cc->tuning.hold_continuous != 0u) {
+        run_continuous(cc, in, out);
+        if (relief_window_active(cc) == 0u) {
+            cc->cont_i_learned = cc->cont_i;
+        }
+        /* E013: a bomba no maximo nao segura a pressao */
+        if ((out->pump_power >= CONTROL_CORE_CONT_SAT_POWER) && (error_mmhg > control_band(cc))) {
+            cc->cont_sat_ms += in->dt_ms;
+        } else {
+            cc->cont_sat_ms = 0u;
+        }
+        if (cc->cont_sat_ms >= cc->safety.t_janela_ms) {
+            cc->last_error = CONTROL_ERR_E013_LEAK;
+            rt->state = SYSTEM_STATE_DEFLATING_FAST;
+            safe_actuators(out, 0.0f, 1u, 1u, 1u);
+        }
+        return; /* a janela de queda abaixo nao ve nada com a bomba ligada */
+    }
     if (cc->tuning.rate_ctrl_enable != 0u) {
         hold_power = run_hold_topup(cc, error_mmhg, in->dt_ms);
         out->pump_power = hold_power;
@@ -1157,7 +1266,18 @@ void ControlCore_Step(ControlCore_t *cc, const ControlCore_Inputs_t *in,
              * reprova o ciclo, decisao do usuario. P_MAX_ABS segue na leitura bruta. */
             if (((rt->state != SYSTEM_STATE_STABILIZED) || (cc->tuning.rate_ctrl_enable == 0u)) &&
                 (rt->pressure_display > cc->cycle.peak_mmhg)) {
-                cc->cycle.peak_mmhg = rt->pressure_display;
+                /* Manutencao continua: com a bomba em poucos %, cada curso do embolo
+                 * salta ~5 mmHg na tubulacao, junto do sensor (bancada 2026-12: media
+                 * 100, bruto 105). Vale a pressao do PI (0,15 s). */
+                float peak = rt->pressure_display;
+
+                if ((cc->tuning.hold_continuous != 0u) && (cc->cont_active != 0u) &&
+                    (rt->state != SYSTEM_STATE_DEFLATING_FAST)) {
+                    peak = cc->cont_p_mmhg;
+                }
+                if (peak > cc->cycle.peak_mmhg) {
+                    cc->cycle.peak_mmhg = peak;
+                }
             }
 
             if ((cc->cycle.reached_setpoint == 0u) &&
@@ -1169,6 +1289,7 @@ void ControlCore_Step(ControlCore_t *cc, const ControlCore_Inputs_t *in,
             if (rt->state == SYSTEM_STATE_STABILIZED) {
                 cc->cycle.plateau_time_ms += in->dt_ms;
                 if ((cc->tuning.rate_ctrl_enable == 0u) ||
+                    ((cc->tuning.hold_continuous != 0u) && (relief_window_active(cc) == 0u)) ||
                     ((cc->burst_on_ms == 0u) &&
                      (cc->hold_since_burst_ms >= CONTROL_CORE_PLATEAU_SETTLE_MS))) {
                     cc->cycle.plateau_sum_mmhg += rt->pressure_display;

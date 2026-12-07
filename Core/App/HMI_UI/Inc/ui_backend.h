@@ -72,7 +72,9 @@ typedef struct {
     int32_t  setpoint_mmhg;
     int32_t  peak_mmhg;
     int32_t  overshoot_mmhg;  /* max(0, pico - setpoint) */
-    int32_t  inflate_time_s;  /* tempo ate' o setpoint */
+    int32_t  inflate_time_ds; /* tempo ate' o setpoint, decimos de segundo */
+    int32_t  deflate_time_ds; /* descompressao, decimos de segundo (angiologista:
+                               * mais importante que a insuflacao) */
     bool     conforme;
     char     nc_code[8];      /* "NC00", "NC03", ... */
 } UiCycleResult_t;
@@ -130,6 +132,10 @@ void UiBackend_SetUnit(UiUnit_t unit);
 bool UiBackend_SetDateTime(const UiDateTime_t * dt);
 void UiBackend_BuzzerBeep(uint16_t freq_hz, uint16_t duration_ms);
 void UiBackend_SetClickSound(bool enabled); /* clique do encoder */
+/* Ultimo operador/paciente/medida, guardados entre desligamentos (2026-12).
+ * Load devolve false se nao ha' nada salvo; Save so' e' chamado quando muda. */
+bool UiBackend_LoadSession(uint16_t * operator_id, uint16_t * participant_id, uint8_t * measure);
+void UiBackend_SaveSession(uint16_t operator_id, uint16_t participant_id, uint8_t measure);
 void UiBackend_SetV3Follow(bool enabled);   /* V3 aberta durante os ensaios */
 bool UiBackend_GetV3Follow(void);
 

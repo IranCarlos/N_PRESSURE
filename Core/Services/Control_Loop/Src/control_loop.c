@@ -155,7 +155,7 @@ static float current_mmhg(void) {
     return s_control.runtime_data->pressure_kpa * MMHG_PER_KPA;
 }
 
-/* Servico (IHM): V3 aberta para o manometro; so' a rotina decide bomba e V2. */
+/* Servico (IHM): V3 aberta para o manometro; so' a rotina decide bomba e V1 (V2 removida). */
 static void handle_service(void) {
     PressureTarget_Output_t out;
 
@@ -171,7 +171,7 @@ static void handle_service(void) {
     if (s_control.service.state == PRESSURE_TARGET_FAILED) {
         set_valves(1, 1, 1);
     } else {
-        set_valves(0, out.vent_open, 1);
+        set_valves(out.vent_open, 0, 1);
     }
 }
 
@@ -273,7 +273,7 @@ static void handle_state_leak_test(void) {
 
         PressureTarget_Step(&s_control.service, pressure, dt_ms, &out);
         set_pump_power(out.pump_power);
-        set_valves(0, out.vent_open, 0);
+        set_valves(out.vent_open, 0, 0);
         if (s_control.service.state == PRESSURE_TARGET_STABLE) {
             s_control.leak.phase = CONTROL_LEAK_OBSERVING;
             s_control.leak.start_mmhg = s_control.leak_mean_mmhg;
@@ -472,7 +472,15 @@ static void control_loop_step(void) {
         set_pump_power(out.pump_power);
 #if CONTROL_CORE_V3_FOLLOWS_TEST
         if (s_control.v3_follow_off != 0U) {
-            out.valve3_open = 0u; /* opcao dos Ajustes: fechada no ensaio e na descida */
+            /* Opcao dos Ajustes: fechada no ensaio e na descida. Mas o esvaziamento
+             * armado ao sair do manual/calibracao vale sempre: sem ele a linha do
+             * manometro ficava presa na ultima pressao (bancada 2026-12-06). */
+            out.valve3_open = (s_control.v3_linger_ms > 0U) ? 1u : 0u;
+            if (s_control.v3_linger_ms > CONTROL_LOOP_PERIOD_MS) {
+                s_control.v3_linger_ms -= CONTROL_LOOP_PERIOD_MS;
+            } else {
+                s_control.v3_linger_ms = 0U;
+            }
         } else if (ControlCore_V3Follow(s_control.runtime_data->state, in.dt_ms, &s_control.v3_linger_ms) != 0u) {
             out.valve3_open = 1u;
         }

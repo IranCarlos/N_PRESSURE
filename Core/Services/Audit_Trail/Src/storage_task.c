@@ -443,9 +443,57 @@ static int process_log_message(const StorageTask_QueueMsg_t *msg)
     return append_line(path, s_line);
 }
 
+static int scan_test_index_file(void);
+
+/* Ensaios apagados pelo app DEV (2026-12): o maior ID usado fica neste
+ * arquivo, para a numeracao continuar mesmo sem o index.csv. */
+#define STORAGE_TESTS_DIR      "/tests"
+#define STORAGE_BASE_ID_PATH   "/tests/base_id.txt"
+#define STORAGE_ERASE_MAX_DEPTH (4u)
+
+/* Maior ID gravado em base_id.txt ("T00000123"); 0 se nao existe ou ilegivel. */
+static uint32_t read_base_id(void)
+{
+    uint32_t id = 0u;
+    UINT n = 0u;
+    UINT i;
+
+    if (f_open(&s_read_file, STORAGE_BASE_ID_PATH, FA_READ) != FR_OK) {
+        return 0u;
+    }
+    if (f_read(&s_read_file, s_scan_buf, 32u, &n) != FR_OK) {
+        n = 0u;
+    }
+    (void)f_close(&s_read_file);
+    for (i = 0u; i < n; i++) {
+        if ((s_scan_buf[i] >= (uint8_t)'0') && (s_scan_buf[i] <= (uint8_t)'9')) {
+            id = (id * 10u) + (uint32_t)(s_scan_buf[i] - (uint8_t)'0');
+        } else if (s_scan_buf[i] != (uint8_t)'T') {
+            break;
+        } else {
+            /* prefixo T */
+        }
+    }
+    return id;
+}
+
 /* Le o index.csv inteiro; devolve 0 se o maior ID ficou conhecido (arquivo
- * ausente = cartao novo, comeca do 1). */
+ * ausente = cartao novo, comeca do 1, ou do base_id.txt). */
 static int scan_test_index(void)
+{
+    int rc = scan_test_index_file();
+    uint32_t base;
+
+    if (rc == 0) {
+        base = read_base_id();
+        if (base > s_last_test_id) {
+            s_last_test_id = base;
+        }
+    }
+    return rc;
+}
+
+static int scan_test_index_file(void)
 {
     StorageFormat_IndexScan_t scan;
     char path[STORAGE_FORMAT_PATH_MAX];
@@ -642,7 +690,8 @@ typedef enum {
     FS_JOB_LIST = 0,
     FS_JOB_STAT,
     FS_JOB_READ,
-    FS_JOB_HASH
+    FS_JOB_HASH,
+    FS_JOB_ERASE_TESTS
 } FsJobOp_t;
 
 typedef struct {
@@ -812,6 +861,82 @@ static void fs_job_hash(FsJob_t *j)
     j->result = fr_to_result(fr);
 }
 
+/* Apaga o conteudo de `path` (diretorio), recursivo, como o delete_node do
+ * manual do FatFs. `path` e' um buffer de STORAGE_FORMAT_PATH_MAX que cresce e
+ * volta a cada nivel. Conta os arquivos apagados. */
+static FRESULT erase_tree(char *path, uint32_t depth, uint32_t *files)
+{
+    DIR dir;
+    FRESULT fr;
+    size_t len = strlen(path);
+
+    if (depth > STORAGE_ERASE_MAX_DEPTH) {
+        return FR_DENIED; /* o firmware nunca cria arvore mais funda */
+    }
+    fr = f_opendir(&dir, path);
+    while (fr == FR_OK) {
+        fr = f_readdir(&dir, &s_fs_info);
+        if ((fr != FR_OK) || (s_fs_info.fname[0] == '\0')) {
+            break;
+        }
+        if ((len + 1u + strlen(s_fs_info.fname)) >= STORAGE_FORMAT_PATH_MAX) {
+            fr = FR_INVALID_NAME;
+            break;
+        }
+        path[len] = '/';
+        copy_str(&path[len + 1u], STORAGE_FORMAT_PATH_MAX - len - 1u, s_fs_info.fname);
+        if ((s_fs_info.fattrib & AM_DIR) != 0u) {
+            fr = erase_tree(path, depth + 1u, files);
+        } else {
+            (*files)++;
+        }
+        if (fr == FR_OK) {
+            fr = f_unlink(path);
+        }
+        path[len] = '\0';
+    }
+    (void)f_closedir(&dir);
+    return fr;
+}
+
+/* Apaga /tests inteiro e grava base_id.txt com o maior ID usado. */
+static void fs_job_erase_tests(FsJob_t *j)
+{
+    static char path[STORAGE_FORMAT_PATH_MAX];
+    uint32_t files = 0u;
+    FRESULT fr = FR_OK;
+    UINT written;
+    int len;
+
+    if ((s_test_id_ready == 0u) && (scan_test_index() != 0)) {
+        j->result = STORAGE_FS_IO_ERROR; /* sem saber o ultimo ID nao apaga nada */
+        return;
+    }
+    copy_str(path, sizeof(path), STORAGE_TESTS_DIR);
+    if (f_stat(path, &s_fs_info) == FR_OK) {
+        fr = erase_tree(path, 1u, &files);
+    }
+    if (fr == FR_OK) {
+        fr = f_mkdir(STORAGE_TESTS_DIR);
+        if (fr == FR_EXIST) {
+            fr = FR_OK;
+        }
+    }
+    if (fr == FR_OK) {
+        fr = f_open(&s_append_file, STORAGE_BASE_ID_PATH, FA_WRITE | FA_CREATE_ALWAYS);
+    }
+    if (fr == FR_OK) {
+        len = snprintf(s_line_aux, sizeof(s_line_aux), "T%08lu\n", (unsigned long)s_last_test_id);
+        fr = f_write(&s_append_file, s_line_aux, (UINT)len, &written);
+        if (f_close(&s_append_file) != FR_OK) {
+            fr = FR_DISK_ERR;
+        }
+    }
+    j->size = files;
+    j->crc32 = s_last_test_id; /* reaproveita o campo: ultimo ID mantido */
+    j->result = fr_to_result(fr);
+}
+
 static void process_fs_job(void)
 {
     FsJob_t *j = &s_fs_job;
@@ -824,6 +949,7 @@ static void process_fs_job(void)
             case FS_JOB_STAT: fs_job_stat(j); break;
             case FS_JOB_READ: fs_job_read(j); break;
             case FS_JOB_HASH: fs_job_hash(j); break;
+            case FS_JOB_ERASE_TESTS: fs_job_erase_tests(j); break;
             default:          j->result = STORAGE_FS_IO_ERROR; break;
         }
     }
@@ -943,6 +1069,24 @@ StorageFs_Result_t StorageTask_FsHash(const char *path, uint32_t *size, uint32_t
         *size = s_fs_job.size;
         *crc32 = s_fs_job.crc32;
         memcpy(sha256, s_fs_job.sha256, 32u);
+    }
+    return s_fs_job.result;
+}
+
+StorageFs_Result_t StorageTask_EraseTests(uint32_t *files, uint32_t *last_id, uint32_t timeout_ms)
+{
+    StorageFs_Result_t r;
+
+    if ((files == NULL) || (last_id == NULL)) {
+        return STORAGE_FS_IO_ERROR;
+    }
+    r = fs_submit(FS_JOB_ERASE_TESTS, STORAGE_TESTS_DIR, timeout_ms);
+    if (r != STORAGE_FS_OK) {
+        return r;
+    }
+    if (s_fs_job.result == STORAGE_FS_OK) {
+        *files = s_fs_job.size;
+        *last_id = s_fs_job.crc32;
     }
     return s_fs_job.result;
 }

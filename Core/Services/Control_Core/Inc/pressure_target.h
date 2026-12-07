@@ -52,7 +52,7 @@ typedef struct {
 
 typedef struct {
     float   pump_power;  /* 0..1 */
-    uint8_t vent_open;   /* 1 = abrir a valvula fina (V2) */
+    uint8_t vent_open;   /* 1 = abrir a valvula de alivio (V1; V2 removida) */
 } PressureTarget_Output_t;
 
 void PressureTarget_Start(PressureTarget_t *pt, float target_mmhg);

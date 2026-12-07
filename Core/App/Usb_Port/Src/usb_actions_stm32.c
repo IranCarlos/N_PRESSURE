@@ -816,7 +816,33 @@ static uint8_t diag_reboot(void)
     return (uint8_t)USB_PROTO_RSP_OK;
 }
 
-static const UsbProtoDiagOps_t s_diag_ops = { diag_get, diag_selftest, diag_reboot };
+/* Apagar os ensaios (2026-12): o log de auditoria fica e registra quantos
+ * arquivos sairam e o ultimo ID, que a numeracao continua sem reutilizar. */
+#define USB_ERASE_TESTS_TIMEOUT_MS (60000u)
+
+static uint8_t diag_erase_tests(uint32_t * files, uint32_t * last_id)
+{
+    char msg[96];
+    StorageFs_Result_t r;
+
+    if ((s_rt == NULL) || (UsbProtoPolicy_IdleOnly(s_rt->state) != USB_PROTO_RSP_OK)) {
+        return (uint8_t)USB_PROTO_RSP_ESTADO_INVALIDO;
+    }
+    r = StorageTask_EraseTests(files, last_id, USB_ERASE_TESTS_TIMEOUT_MS);
+    if (r == STORAGE_FS_BUSY) {
+        return (uint8_t)USB_PROTO_RSP_OCUPADO;
+    }
+    if (r != STORAGE_FS_OK) {
+        log_usb_command(STORAGE_LOG_LEVEL_AUDIT, "USB: falha ao apagar os ensaios (DEV)");
+        return (uint8_t)USB_PROTO_RSP_ERRO_SD;
+    }
+    (void)snprintf(msg, sizeof(msg), "USB: ensaios apagados (DEV): %lu arquivos, ultimo T%08lu",
+                   (unsigned long)*files, (unsigned long)*last_id);
+    log_usb_command(STORAGE_LOG_LEVEL_AUDIT, msg);
+    return (uint8_t)USB_PROTO_RSP_OK;
+}
+
+static const UsbProtoDiagOps_t s_diag_ops = { diag_get, diag_selftest, diag_reboot, diag_erase_tests };
 
 const UsbProtoDiagOps_t * UsbActionsStm32_GetDiagOps(void)
 {

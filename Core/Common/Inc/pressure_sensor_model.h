@@ -15,11 +15,12 @@
  * Folha sem dependencias (Core/Common): incluido pelo Pressure_Core (host e
  * alvo), Params, EEPROM, Control_Loop e Usb_Port.
  *
- * Ao trocar de sensor numa placa ja' em uso:
- *  - a calibracao gravada (offset/escala) era do sensor anterior: refazer a
- *    calibracao de 2 pontos com o manometro;
- *  - limites gravados na EEPROM (limite.setpoint_max etc.) continuam valendo
- *    se couberem na faixa nova: restaurar os padroes para pegar os novos;
+ * Ao trocar de sensor numa placa ja' em uso (2026-12: automatico no boot,
+ * ver sensor_change.c, que compara com o modelo gravado na EEPROM):
+ *  - a calibracao gravada (offset/escala) era do sensor anterior: volta a'
+ *    de fabrica; refazer a calibracao com o manometro;
+ *  - limites que dependem do sensor (seg.p_max_abs, limite.setpoint_max,
+ *    limite.setpoint_alerta) voltam ao padrao do sensor novo;
  *  - bancada obrigatoria (controle, E001, tempos) na faixa nova.
  */
 #ifndef PRESSURE_SENSOR_MODEL_H
@@ -35,6 +36,7 @@
 #if PRESSURE_SENSOR_MODEL == PRESSURE_SENSOR_MPXV7025DP
 
 #define PRESSURE_SENSOR_NAME "MPXV7025DP"
+#define PRESSURE_SENSOR_SHORT "7025" /* sufixo da versao do firmware */
 /* Curva (Vs = 5 V): 0.2 V = -25 kPa ... 4.7 V = +25 kPa (90 mV/kPa). */
 #define PRESSURE_SENSOR_MIN_V   (0.2f)
 #define PRESSURE_SENSOR_MAX_V   (4.7f)
@@ -61,6 +63,7 @@
 #elif PRESSURE_SENSOR_MODEL == PRESSURE_SENSOR_MPXV5100GP
 
 #define PRESSURE_SENSOR_NAME "MPXV5100GP"
+#define PRESSURE_SENSOR_SHORT "5100"
 /* Curva (Vs = 5 V): Vout = Vs*(0.009*P + 0.04) -> 0.2 V = 0 kPa ...
  * 4.7 V = 100 kPa (45 mV/kPa, 6 mV/mmHg). 300 mmHg = 40 kPa = 2.0 V. */
 #define PRESSURE_SENSOR_MIN_V   (0.2f)

@@ -74,15 +74,19 @@ static void test_get_status_with_snapshot(void)
 {
     UsbProtoStatusSnapshot_t snap = {
         .system_state = 2U, .pressure_mmhg = 123.5f, .setpoint_mmhg = 150.0f,
-        .rtc_valid = 1U, .sd_mounted = 0U, .active_error = 0U, .cycle_number = 42U
+        .rtc_valid = 1U, .sd_mounted = 0U, .active_error = 0U, .cycle_number = 42U,
+        .operator_id = 3U, .participant_id = 1234U, .measure = 2U
     };
     UsbProtoDispatchCtx_t ctx = { .status = &snap };
     uint8_t rsp[64];
     size_t len = UsbProtoDispatch_Handle(USB_PROTO_CMD_GET_STATUS, NULL, 0U, &ctx, rsp, sizeof(rsp));
 
-    CHECK(len == 17U);
+    CHECK(len == 22U);
     CHECK(rsp[0] == (uint8_t)USB_PROTO_RSP_OK);
     CHECK(rsp[1] == snap.system_state);
+    CHECK((rsp[17] | (rsp[18] << 8)) == 3);
+    CHECK((rsp[19] | (rsp[20] << 8)) == 1234);
+    CHECK(rsp[21] == 2U);
 
     float got_pressure;
     memcpy(&got_pressure, &rsp[2], sizeof(got_pressure));
@@ -985,7 +989,49 @@ static uint8_t d_reboot(void)
     return (uint8_t)USB_PROTO_RSP_ESTADO_INVALIDO;
 }
 
-static const UsbProtoDiagOps_t FAKE_DIAG = { d_get, d_selftest, d_reboot };
+static uint8_t s_erase_calls;
+
+static uint8_t d_erase(uint32_t *files, uint32_t *last_id)
+{
+    s_erase_calls++;
+    *files = 42U;
+    *last_id = 0x00000107U;
+    return (uint8_t)USB_PROTO_RSP_OK;
+}
+
+static const UsbProtoDiagOps_t FAKE_DIAG = { d_get, d_selftest, d_reboot, d_erase };
+
+static void test_tests_erase(void)
+{
+    static const uint8_t key[32] = { 1U };
+    static const uint8_t ok[] = { 'A', 'P', 'A', 'G', 'A', 'R' };
+    static const uint8_t bad[] = { 'a', 'p', 'a', 'g', 'a', 'r' };
+    UsbProtoAuthSession_t session;
+    UsbProtoDispatchCtx_t ctx;
+    uint8_t rsp[32];
+
+    memset(&ctx, 0, sizeof(ctx));
+    UsbProtoAuth_Init(&session, key, 1U);
+    ctx.auth = &session;
+    ctx.diag = &FAKE_DIAG;
+
+    /* USER nao apaga */
+    CHECK(call_full(USB_PROTO_CMD_TESTS_ERASE, ok, 6U, &ctx, rsp, sizeof(rsp)) == 1U);
+    CHECK(rsp[0] == (uint8_t)USB_PROTO_RSP_SEM_PERMISSAO);
+    session.role = USB_PROTO_ROLE_DEV;
+    /* sem a trava exata nada acontece */
+    CHECK(call_full(USB_PROTO_CMD_TESTS_ERASE, NULL, 0U, &ctx, rsp, sizeof(rsp)) == 1U);
+    CHECK(rsp[0] == (uint8_t)USB_PROTO_RSP_PARAM_INVALIDO);
+    CHECK(call_full(USB_PROTO_CMD_TESTS_ERASE, bad, 6U, &ctx, rsp, sizeof(rsp)) == 1U);
+    CHECK(rsp[0] == (uint8_t)USB_PROTO_RSP_PARAM_INVALIDO);
+    CHECK(call_full(USB_PROTO_CMD_TESTS_ERASE, ok, 5U, &ctx, rsp, sizeof(rsp)) == 1U);
+    CHECK(s_erase_calls == 0U);
+
+    CHECK(call_full(USB_PROTO_CMD_TESTS_ERASE, ok, 6U, &ctx, rsp, sizeof(rsp)) == 9U);
+    CHECK(rsp[0] == (uint8_t)USB_PROTO_RSP_OK);
+    CHECK((rsp[1] == 42U) && (rsp[5] == 0x07U) && (rsp[6] == 0x01U));
+    CHECK(s_erase_calls == 1U);
+}
 
 static void test_diag_commands(void)
 {
@@ -1038,6 +1084,7 @@ static void test_diag_commands(void)
 int main(void)
 {
     test_diag_commands();
+    test_tests_erase();
     test_cal_commands();
     test_manual_commands();
     test_param_requires_dev();

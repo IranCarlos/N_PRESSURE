@@ -74,6 +74,9 @@ static const Entry_t k_table[] = {
     { { 0x040DU, U32, PARAM_GROUP_APROXIMACAO, "bomba.rajada",      "ms",   5.0f,  1000.0f }, TUNING(burst_min_on_ms) },
     { { 0x040EU, U32, PARAM_GROUP_APROXIMACAO, "bomba.reposicao_t", "ms",   0.0f,  5000.0f }, TUNING(hold_settle_ms) },
     { { 0x040FU, U32, PARAM_GROUP_APROXIMACAO, "bomba.rajada_max",  "ms",   5.0f,  2000.0f }, TUNING(burst_max_on_ms) },
+    { { 0x0410U, U32, PARAM_GROUP_APROXIMACAO, "manut.continua",    "",     0.0f,     1.0f }, TUNING(hold_continuous) },
+    { { 0x0411U, F32, PARAM_GROUP_APROXIMACAO, "manut.kp",          "/mmHg", 0.0f,    1.0f }, TUNING(hold_kp) },
+    { { 0x0412U, F32, PARAM_GROUP_APROXIMACAO, "manut.ki",          "/mmHg.s", 0.0f,  1.0f }, TUNING(hold_ki) },
 
     /* Seguranca (Apendice D/E) */
     { { 0x0501U, F32, PARAM_GROUP_SEGURANCA, "seg.p_max_abs",       "mmHg",   10.0f, PARAMS_SENSOR_FULL_SCALE_MMHG }, SAFETY(p_max_abs_mmhg) },

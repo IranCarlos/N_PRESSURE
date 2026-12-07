@@ -2,7 +2,7 @@
 """Mede a resposta pneumatica de um manguito pelo modo manual (USB, sessao DEV).
 
 Grava um CSV com a telemetria e imprime um resumo: subida a 100%, inercia apos
-desligar a bomba, vazamento, queda por pulso de V1/V2/V3, potencia minima da
+desligar a bomba, vazamento, queda por pulso de V1/V3, potencia minima da
 bomba e ganho de pressao por rajada.
 
     python tools/bench_characterize.py --name manguito_grande
@@ -147,8 +147,9 @@ def characterize(x, target):
     x.mark(f"inercia +{peak - p_cut:.1f} mmHg; vazamento {(p_a - p_b) / 6.0:.2f} mmHg/s")
     results.append(("subida", p_cut, t_rise, peak - p_cut, (p_a - p_b) / 6.0))
 
-    for name, mask in (("V1", V1), ("V2", V2), ("V3", V3)):
-        for ms in (30, 60, 120, 250):
+    # V2 removida (2026-12): o alivio e' so' na V1, entao pulsos curtos importam.
+    for name, mask, widths in (("V1", V1, (10, 20, 30, 60, 120)), ("V3", V3, (30, 60, 120, 250))):
+        for ms in widths:
             before = x.settled(1.2)
             x.pulse(ms, 0, mask)
             after = x.settled(1.5)
@@ -156,7 +157,7 @@ def characterize(x, target):
             results.append((f"pulso_{name}", ms, before, after, before - after))
 
     x.mark("esvazia ate' 40 mmHg")
-    x.run(30.0, 0, V1 | V2, until=lambda p: p <= 40.0)
+    x.run(30.0, 0, V1, until=lambda p: p <= 40.0)
     for pct in (15, 20, 25, 30, 35, 40, 50, 70):
         start = x.settled(1.0)
         hit = x.run(4.0, pct, 0, until=lambda p: p >= target)
@@ -167,7 +168,7 @@ def characterize(x, target):
             break
 
     x.mark("esvazia ate' 40 mmHg")
-    x.run(30.0, 0, V1 | V2, until=lambda p: p <= 40.0)
+    x.run(30.0, 0, V1, until=lambda p: p <= 40.0)
     for pct in (30, 35, 40):
         for ms in (60, 120, 250):
             start = x.settled(1.0)

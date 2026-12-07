@@ -91,6 +91,12 @@ typedef struct {
     float    relief_coarse_mmhg;   /* excesso a partir do qual usa a V1 (grossa) */
     uint32_t relief_dead_ms;       /* atraso de abertura somado ao pulso */
     uint32_t hold_settle_ms;       /* espera apos cada rajada de reposicao */
+    /* Manutencao continua (2026-12, bomba maior com vazamento de ~5 mmHg/s a
+     * 100 mmHg): perto do alvo a bomba fica ligada num PI de pressao, em vez de
+     * rajadas com a bomba parada. Ver CONTROL_CORE_CONT_*. */
+    uint32_t hold_continuous;      /* 1 = PI continuo; 0 = rajadas (regulacao por velocidade) */
+    float    hold_kp;              /* potencia (0..1) por mmHg de erro */
+    float    hold_ki;              /* potencia por mmHg.s */
 } ControlCore_TuningConfig_t;
 
 typedef struct {
@@ -231,6 +237,11 @@ typedef struct {
     uint32_t reg_pump_off_ms;         /* tempo com a bomba parada na regulacao */
     volatile uint8_t cancel_pending;  /* ver ControlCore_RequestCancel() */
     float    hold_mean_mmhg;          /* media lenta do plato, sem o pulso arterial */
+    uint8_t  cont_active;             /* PI continuo ja' assumiu neste ciclo */
+    float    cont_p_mmhg;             /* pressao filtrada do PI continuo */
+    float    cont_i;                  /* integral do PI continuo (potencia) */
+    float    cont_i_learned;          /* integral ao fim do ultimo plato: partida do proximo */
+    uint32_t cont_sat_ms;             /* bomba no maximo e abaixo do alvo, no plato */
     float    plateau_bin_sum;         /* media movel do plato: ver plateau_track_band() */
     uint32_t plateau_bin_ms;
     float    plateau_win[CONTROL_CORE_PLATEAU_WIN_BINS];

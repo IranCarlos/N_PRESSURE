@@ -524,3 +524,139 @@ uint8_t EEPROM_Storage_SaveCal(const Cal_Record_t *rec)
     s_cal_newest = slot;
     return 1u;
 }
+
+/* ---- 2026-12: sessao da IHM, copias A/B --------------------------------- */
+
+static uint8_t  s_sess_buf[EEPROM_SESSION_RECORD_LEN];
+static uint32_t s_sess_seq;
+static uint8_t  s_sess_newest = 0xFFu;
+
+static uint32_t sess_get_u32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void sess_put_u32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+static uint16_t sess_slot_addr(uint8_t slot)
+{
+    return (slot == 0u) ? EEPROM_ADDR_SESSION_A : EEPROM_ADDR_SESSION_B;
+}
+
+/* Layout: magic u32, seq u32, operador u16, paciente u16, medida u8, 3 B zero, CRC32 dos 16 primeiros. */
+static uint8_t sess_read_slot(uint8_t slot, uint32_t *seq, uint16_t *op, uint16_t *part, uint8_t *measure)
+{
+    uint8_t *b = s_sess_buf;
+
+    if (EEPROM_Read(&s_eeprom, sess_slot_addr(slot), b, EEPROM_SESSION_RECORD_LEN) != EEPROM_OK) {
+        return 0u;
+    }
+    if ((sess_get_u32(&b[0]) != EEPROM_SESSION_MAGIC_VALUE) ||
+        (sess_get_u32(&b[16]) != crc32_finish(crc32_update(crc32_seed(), b, 16u)))) {
+        return 0u;
+    }
+    *seq = sess_get_u32(&b[4]);
+    *op = (uint16_t)((uint16_t)b[8] | ((uint16_t)b[9] << 8));
+    *part = (uint16_t)((uint16_t)b[10] | ((uint16_t)b[11] << 8));
+    *measure = b[12];
+    return 1u;
+}
+
+uint8_t EEPROM_Storage_LoadSession(uint16_t *operator_id, uint16_t *participant_id, uint8_t *measure)
+{
+    uint32_t seq[2] = { 0u, 0u };
+    uint16_t op[2] = { 0u, 0u };
+    uint16_t part[2] = { 0u, 0u };
+    uint8_t meas[2] = { 0u, 0u };
+    uint8_t ok[2];
+    uint8_t pick;
+
+    s_sess_newest = 0xFFu;
+    s_sess_seq = 0u;
+    if ((s_ready == 0u) || (operator_id == NULL) || (participant_id == NULL) || (measure == NULL)) {
+        return 0u;
+    }
+    ok[0] = sess_read_slot(0u, &seq[0], &op[0], &part[0], &meas[0]);
+    ok[1] = sess_read_slot(1u, &seq[1], &op[1], &part[1], &meas[1]);
+    if ((ok[0] == 0u) && (ok[1] == 0u)) {
+        return 0u;
+    }
+    pick = (uint8_t)(((ok[0] != 0u) && ((ok[1] == 0u) || ((int32_t)(seq[0] - seq[1]) > 0))) ? 0u : 1u);
+    s_sess_newest = pick;
+    s_sess_seq = seq[pick];
+    *operator_id = op[pick];
+    *participant_id = part[pick];
+    *measure = meas[pick];
+    return 1u;
+}
+
+uint8_t EEPROM_Storage_SaveSession(uint16_t operator_id, uint16_t participant_id, uint8_t measure)
+{
+    uint32_t seq = s_sess_seq + 1u;
+    uint32_t check_seq = 0u;
+    uint16_t check_op = 0u;
+    uint16_t check_part = 0u;
+    uint8_t check_meas = 0u;
+    uint8_t slot;
+    uint8_t *b = s_sess_buf;
+
+    if (s_ready == 0u) {
+        return 0u;
+    }
+    slot = (s_sess_newest == 0u) ? 1u : 0u;
+    memset(b, 0, sizeof(s_sess_buf));
+    sess_put_u32(&b[0], EEPROM_SESSION_MAGIC_VALUE);
+    sess_put_u32(&b[4], seq);
+    b[8] = (uint8_t)operator_id;
+    b[9] = (uint8_t)(operator_id >> 8);
+    b[10] = (uint8_t)participant_id;
+    b[11] = (uint8_t)(participant_id >> 8);
+    b[12] = measure;
+    sess_put_u32(&b[16], crc32_finish(crc32_update(crc32_seed(), b, 16u)));
+    EEPROM_TRY_OK(EEPROM_Write(&s_eeprom, sess_slot_addr(slot), b, EEPROM_SESSION_RECORD_LEN));
+    if ((sess_read_slot(slot, &check_seq, &check_op, &check_part, &check_meas) == 0u) || (check_seq != seq)) {
+        return 0u;
+    }
+    s_sess_seq = seq;
+    s_sess_newest = slot;
+    return 1u;
+}
+
+/* ---- 2026-12: modelo do sensor ------------------------------------------ */
+
+uint8_t EEPROM_Storage_LoadSensorModel(uint32_t *model)
+{
+    uint8_t b[EEPROM_SENSOR_RECORD_LEN];
+
+    if ((s_ready == 0u) || (model == NULL)) {
+        return 0u;
+    }
+    EEPROM_TRY_OK(EEPROM_Read(&s_eeprom, EEPROM_ADDR_SENSOR_MODEL, b, EEPROM_SENSOR_RECORD_LEN));
+    if ((sess_get_u32(&b[0]) != EEPROM_SENSOR_MAGIC_VALUE) ||
+        (sess_get_u32(&b[8]) != crc32_finish(crc32_update(crc32_seed(), b, 8u)))) {
+        return 0u;
+    }
+    *model = sess_get_u32(&b[4]);
+    return 1u;
+}
+
+uint8_t EEPROM_Storage_SaveSensorModel(uint32_t model)
+{
+    uint8_t b[EEPROM_SENSOR_RECORD_LEN];
+    uint32_t check = 0u;
+
+    if (s_ready == 0u) {
+        return 0u;
+    }
+    sess_put_u32(&b[0], EEPROM_SENSOR_MAGIC_VALUE);
+    sess_put_u32(&b[4], model);
+    sess_put_u32(&b[8], crc32_finish(crc32_update(crc32_seed(), b, 8u)));
+    EEPROM_TRY_OK(EEPROM_Write(&s_eeprom, EEPROM_ADDR_SENSOR_MODEL, b, EEPROM_SENSOR_RECORD_LEN));
+    return ((EEPROM_Storage_LoadSensorModel(&check) != 0u) && (check == model)) ? 1u : 0u;
+}

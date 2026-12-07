@@ -154,7 +154,12 @@ static void ui_show_screen(HmiScreen_t screen)
     }
 }
 
-static void ui_on_boot_done_cb(void)     { ui_show_screen(HMI_SCREEN_HOME); }
+/* Fim do boot: o RTOS ja' roda e a EEPROM ja' foi iniciada. */
+static void ui_on_boot_done_cb(void)
+{
+    UiSession_Restore();
+    ui_show_screen(HMI_SCREEN_HOME);
+}
 static void ui_on_menu_request_cb(void)  { ui_show_screen(HMI_SCREEN_MENU); }
 static void ui_on_menu_new_test_cb(void) { ui_show_screen(HMI_SCREEN_NEW_TEST); }
 static void ui_on_home_cb(void)          { ui_show_screen(HMI_SCREEN_HOME); }

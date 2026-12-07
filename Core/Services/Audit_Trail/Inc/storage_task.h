@@ -112,6 +112,11 @@ StorageFs_Result_t StorageTask_FsRead(const char *path, uint32_t offset, uint8_t
 /* Tamanho, CRC32 (mesmo do frame USB) e SHA-256 do arquivo inteiro. Le em
  * blocos de 512 B - num arquivo grande ocupa a storageTask; os logs que
  * chegarem nesse meio tempo esperam na fila. */
+/* App DEV (2026-12): apaga /tests inteiro (ensaios, curvas e index.csv) e grava
+ * /tests/base_id.txt com o maior ID usado, para a numeracao nao recomecar. Os
+ * logs ficam. *files = arquivos apagados, *last_id = ultimo ID mantido. */
+StorageFs_Result_t StorageTask_EraseTests(uint32_t *files, uint32_t *last_id, uint32_t timeout_ms);
+
 StorageFs_Result_t StorageTask_FsHash(const char *path, uint32_t *size, uint32_t *crc32,
                                       uint8_t sha256[32], uint32_t timeout_ms);
 

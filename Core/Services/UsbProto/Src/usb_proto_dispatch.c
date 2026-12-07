@@ -18,6 +18,12 @@ static void write_u32_le(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)((v >> 24) & 0xFFU);
 }
 
+static void write_u16_le(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFU);
+    p[1] = (uint8_t)((v >> 8) & 0xFFU);
+}
+
 static void write_f32_le(uint8_t *p, float v)
 {
     uint32_t u;
@@ -183,7 +189,7 @@ static size_t handle_get_status(const UsbProtoDispatchCtx_t *ctx,
                                  uint8_t *rsp_payload, size_t rsp_cap)
 {
     const UsbProtoStatusSnapshot_t *s;
-    size_t needed = 1U + 1U + 4U + 4U + 1U + 1U + 1U + 4U;
+    size_t needed = 1U + 1U + 4U + 4U + 1U + 1U + 1U + 4U + 2U + 2U + 1U;
     size_t idx;
 
     if ((ctx == NULL) || (ctx->status == NULL)) {
@@ -214,6 +220,12 @@ static size_t handle_get_status(const UsbProtoDispatchCtx_t *ctx,
     idx++;
     write_u32_le(&rsp_payload[idx], s->cycle_number);
     idx += 4U;
+    write_u16_le(&rsp_payload[idx], s->operator_id);
+    idx += 2U;
+    write_u16_le(&rsp_payload[idx], s->participant_id);
+    idx += 2U;
+    rsp_payload[idx] = s->measure;
+    idx++;
     return idx;
 }
 
@@ -494,12 +506,6 @@ static size_t handle_get_log_tail(const UsbProtoDispatchCtx_t *ctx,
 }
 
 /* ---- Fase 7.5: leitura do cartao SD ----------------------------------- */
-
-static void write_u16_le(uint8_t *p, uint16_t v)
-{
-    p[0] = (uint8_t)(v & 0xFFU);
-    p[1] = (uint8_t)((v >> 8) & 0xFFU);
-}
 
 static UsbProtoRspStatus_t fs_result_to_rsp(UsbProtoFs_Result_t r)
 {
@@ -969,6 +975,33 @@ static size_t handle_cal(const UsbProtoDispatchCtx_t *ctx, uint16_t cmd,
     return 1U;
 }
 
+/* ---- 2026-12: apagar os ensaios do cartao (so' DEV) ----------------------- */
+
+static size_t handle_tests_erase(const UsbProtoDispatchCtx_t *ctx, const uint8_t *req_payload,
+                                 uint16_t req_len, uint8_t *rsp_payload, size_t rsp_cap)
+{
+    uint32_t files = 0U;
+    uint32_t last_id = 0U;
+
+    if (ctx_role(ctx) != USB_PROTO_ROLE_DEV) {
+        return rsp_status(rsp_payload, USB_PROTO_RSP_SEM_PERMISSAO);
+    }
+    if ((ctx == NULL) || (ctx->diag == NULL) || (ctx->diag->erase_tests == NULL) || (rsp_cap < 9U)) {
+        return rsp_status(rsp_payload, USB_PROTO_RSP_OCUPADO);
+    }
+    if ((req_len != USB_PROTO_TESTS_ERASE_CONFIRM_LEN) || (req_payload == NULL) ||
+        (memcmp(req_payload, USB_PROTO_TESTS_ERASE_CONFIRM, USB_PROTO_TESTS_ERASE_CONFIRM_LEN) != 0)) {
+        return rsp_status(rsp_payload, USB_PROTO_RSP_PARAM_INVALIDO);
+    }
+    rsp_payload[0] = ctx->diag->erase_tests(&files, &last_id);
+    if (rsp_payload[0] != (uint8_t)USB_PROTO_RSP_OK) {
+        return 1U;
+    }
+    write_u32_le(&rsp_payload[1], files);
+    write_u32_le(&rsp_payload[5], last_id);
+    return 9U;
+}
+
 /* ---- Fase 7.9: GET_DIAG/SELFTEST/REBOOT (so' DEV) ------------------------- */
 
 static size_t handle_diag(const UsbProtoDispatchCtx_t *ctx, uint16_t cmd, uint16_t req_len,
@@ -1096,6 +1129,8 @@ size_t UsbProtoDispatch_Handle(uint16_t cmd,
         case USB_PROTO_CMD_GET_DIAG:
         case USB_PROTO_CMD_REBOOT:
             return handle_diag(ctx, cmd, req_len, rsp_payload, rsp_cap);
+        case USB_PROTO_CMD_TESTS_ERASE:
+            return handle_tests_erase(ctx, req_payload, req_len, rsp_payload, rsp_cap);
         default:
             rsp_payload[0] = (uint8_t)USB_PROTO_RSP_CMD_DESCONHECIDO;
             return 1U;

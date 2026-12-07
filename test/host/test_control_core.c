@@ -111,6 +111,7 @@ static ScenarioResult_t run_scenario(const SimPlant_Config_t *plant_cfg, uint32_
     rt.setpoint_mmhg = setpoint_mmhg;
 
     ControlCore_Init(&cc, &cfg, &rt, &safety);
+    cc.tuning.hold_continuous = 0u; /* cenarios da bomba antiga (rajadas) */
     SimPlant_Init(&plant, plant_cfg, rng_seed);
     ControlCore_StartInflation(&cc);
 
@@ -288,6 +289,7 @@ static void test_overpressure_triggers_e001_immediately(void)
     memset(&rt, 0, sizeof(rt));
     rt.setpoint_mmhg = 120.0f;
     ControlCore_Init(&cc, &cfg, &rt, &safety);
+    cc.tuning.hold_continuous = 0u; /* cenarios da bomba antiga (rajadas) */
     SimPlant_Init(&plant, &pcfg, 6u);
     ControlCore_StartInflation(&cc);
     SimPlant_Step(&plant, 0.0f, 0u, 0u, &measured_kpa);
@@ -337,6 +339,7 @@ static void test_cycle_stats_full_run(void)
     memset(&rt, 0, sizeof(rt));
     rt.setpoint_mmhg = 40.0f;
     ControlCore_Init(&cc, &cfg, &rt, &safety);
+    cc.tuning.hold_continuous = 0u; /* cenarios da bomba antiga (rajadas) */
     SimPlant_Init(&plant, &pcfg, 42u);
     ControlCore_StartInflation(&cc);
     SimPlant_Step(&plant, 0.0f, 0u, 0u, &measured_kpa);
@@ -400,6 +403,7 @@ static void test_arterial_pulse_does_not_widen_plateau_band(void)
     memset(&rt, 0, sizeof(rt));
     rt.setpoint_mmhg = 100.0f;
     ControlCore_Init(&cc, &cfg, &rt, &safety);
+    cc.tuning.hold_continuous = 0u; /* cenarios da bomba antiga (rajadas) */
     SimPlant_Init(&plant, &pcfg, 42u);
     ControlCore_StartInflation(&cc);
     SimPlant_Step(&plant, 0.0f, 0u, 0u, &measured_kpa);
@@ -454,6 +458,7 @@ static void test_plateau_time_limit_deflates(void)
     memset(&rt, 0, sizeof(rt));
     rt.setpoint_mmhg = 40.0f;
     ControlCore_Init(&cc, &cfg, &rt, &safety);
+    cc.tuning.hold_continuous = 0u; /* cenarios da bomba antiga (rajadas) */
     SimPlant_Init(&plant, &pcfg, 42u);
     ControlCore_StartInflation(&cc);
     SimPlant_Step(&plant, 0.0f, 0u, 0u, &measured_kpa);
@@ -514,6 +519,7 @@ static void run_stop_in_plateau(uint8_t cancel, uint8_t expected_aborted)
     memset(&rt, 0, sizeof(rt));
     rt.setpoint_mmhg = 40.0f;
     ControlCore_Init(&cc, &cfg, &rt, &safety);
+    cc.tuning.hold_continuous = 0u; /* cenarios da bomba antiga (rajadas) */
     SimPlant_Init(&plant, &pcfg, 42u);
     ControlCore_StartInflation(&cc);
     SimPlant_Step(&plant, 0.0f, 0u, 0u, &measured_kpa);
@@ -561,6 +567,7 @@ static void test_abort_during_inflation_sets_nc07_flag(void)
     memset(&rt, 0, sizeof(rt));
     rt.setpoint_mmhg = 120.0f;
     ControlCore_Init(&cc, &cfg, &rt, &safety);
+    cc.tuning.hold_continuous = 0u; /* cenarios da bomba antiga (rajadas) */
     SimPlant_Init(&plant, &pcfg, 7u);
     ControlCore_StartInflation(&cc);
     SimPlant_Step(&plant, 0.0f, 0u, 0u, &measured_kpa);
@@ -615,6 +622,7 @@ static uint32_t count_valve_transitions_with_ripple(float c_manguito, uint32_t m
     memset(&rt, 0, sizeof(rt));
     rt.setpoint_mmhg = 120.0f;
     ControlCore_Init(&cc, &cfg, &rt, &safety);
+    cc.tuning.hold_continuous = 0u; /* cenarios da bomba antiga (rajadas) */
     SimPlant_Init(&plant, &pc, 11u);
     ControlCore_StartInflation(&cc);
     SimPlant_Step(&plant, 0.0f, 0u, 0u, &measured_kpa);
@@ -659,6 +667,7 @@ static void test_fast_approach_full_power_far_from_setpoint(void)
     memset(&rt, 0, sizeof(rt));
     rt.setpoint_mmhg = 120.0f;
     ControlCore_Init(&cc, &cfg, &rt, &safety);
+    cc.tuning.hold_continuous = 0u; /* cenarios da bomba antiga (rajadas) */
     ControlCore_StartInflation(&cc);
 
     ControlCore_Step(&cc, &in, &out);
@@ -745,6 +754,7 @@ static SweepResult_t run_cuff_sweep_case(float rise_mmhg_s, uint32_t rate_ctrl, 
     memset(&r, 0, sizeof(r));
     rt.setpoint_mmhg = setpoint;
     ControlCore_Init(&cc, &cfg, &rt, &safety);
+    cc.tuning.hold_continuous = 0u; /* cenarios da bomba antiga (rajadas) */
     cc.tuning.rate_ctrl_enable = rate_ctrl;
     SimPlant_Init(&plant, &pc, 7u);
     ControlCore_StartInflation(&cc);
@@ -789,8 +799,66 @@ static void test_cuff_sweep(void)
     }
 }
 
+/* Manutencao continua (2026-12): bomba forte e vazamento de ~5%/s, como na
+ * bancada com a bomba maior. Tem de chegar ao plato e segura-lo sem E013 e
+ * sem abrir a V1 (um pulso dela esvazia o manguito). */
+static void test_continuous_hold_leaky(void)
+{
+    SystemConfig_t cfg = default_cfg();
+    SystemRuntime_t rt;
+    ControlCore_SafetyConfig_t safety = default_safety();
+    ControlCore_t cc;
+    SimPlant_t plant;
+    SimPlant_Config_t pc = plant_large_cuff();
+    float measured_kpa;
+    float worst = 0.0f;
+    uint32_t v1_opens = 0u;
+    uint32_t stabilized_at = 0u;
+
+    pc.k_pump = 25.0f;    /* ~47 mmHg/s a 100%, como a bomba nova */
+    pc.tau_lag_s = 0.1f;
+    pc.k_leak = 0.2f;     /* ~5 mmHg/s a 100 mmHg */
+    pc.leak_enabled = 1u;
+    pc.sensor_noise_amplitude_kpa = 0.1f;
+    safety.dp_vazamento_mmhg = 8.0f;
+    memset(&rt, 0, sizeof(rt));
+    cfg.current_setpoint_mmhg = 100.0f;
+    rt.setpoint_mmhg = 100.0f;
+    ControlCore_Init(&cc, &cfg, &rt, &safety);
+    CHECK(cc.tuning.hold_continuous == 1u);
+    SimPlant_Init(&plant, &pc, 7u);
+    ControlCore_StartInflation(&cc);
+    SimPlant_Step(&plant, 0.0f, 0u, 0u, &measured_kpa);
+
+    for (uint32_t tick = 1u; tick <= 30000u; tick++) {
+        ControlCore_Inputs_t in = { measured_kpa, 1u, 0u, 1u };
+        ControlCore_Actuators_t out;
+
+        ControlCore_Step(&cc, &in, &out);
+        SimPlant_Step(&plant, out.pump_power, (uint8_t)(out.valve1_open + out.valve2_open), 1u, &measured_kpa);
+        if ((rt.state == SYSTEM_STATE_STABILIZED) && (stabilized_at == 0u)) {
+            stabilized_at = tick;
+        }
+        if ((stabilized_at != 0u) && (out.valve1_open != 0u)) {
+            v1_opens++;
+        }
+        if (tick > 15000u) {
+            float e = fabsf(plant.true_pressure_kpa * MMHG_PER_KPA - 100.0f);
+            if (e > worst) { worst = e; }
+        }
+    }
+    printf("  [continuo] estavel em %u ms, pior erro %.2f mmHg, estado %d, erro %d, potencia %.2f\n",
+           (unsigned)stabilized_at, (double)worst, (int)rt.state, (int)cc.last_error, (double)cc.cont_i);
+    CHECK(stabilized_at != 0u);
+    CHECK(rt.state == SYSTEM_STATE_STABILIZED);
+    CHECK(cc.last_error == CONTROL_ERR_NONE);
+    CHECK(worst <= 2.0f);
+    CHECK(v1_opens == 0u);
+}
+
 int main(void)
 {
+    test_continuous_hold_leaky();
     test_manual_supervision_priorities();
     printf("Control_Core x sim_plant (Fase 3) — parametros de seguranca e PID sao placeholders\n");
     printf("do Apendice E ('a definir/medir'); ver Docs/sim-report.md.\n");

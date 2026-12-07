@@ -36,7 +36,7 @@ extern "C" {
 typedef enum {
     UI_SERIES_REPEAT = 0, /* nao contou: repetir a mesma medida */
     UI_SERIES_NEXT,       /* contou: proxima medida do paciente */
-    UI_SERIES_COMPLETE    /* contou a ultima: perguntar o que fazer */
+    UI_SERIES_COMPLETE    /* contou a ultima: ja' passou ao proximo paciente */
 } UiSeriesStep_t;
 
 typedef struct {
@@ -45,7 +45,8 @@ typedef struct {
     uint16_t cycle_number;   /* incrementado em UiSession_NextCycle() */
 
     uint8_t  measure;        /* medida atual do paciente, 1..UI_SERIES_LENGTH */
-    uint8_t  series_done;    /* 1 = terminou as medidas e aguarda a escolha */
+    uint16_t done_participant; /* paciente que acabou de completar a serie */
+    uint8_t  redo_available;   /* 1 = done_participant vale para "Refazer" */
 
     /* Buzzer: so' RAM, de proposito — volta a "ligado" a cada boot (um
      * alarme mudo por engano nao fica mudo para sempre). Erro tecnico e aviso
@@ -61,10 +62,16 @@ void UiSession_SetParticipant(uint16_t participant_id);
 void UiSession_SetBuzzerEnabled(uint8_t enabled);
 void UiSession_SetClickEnabled(uint8_t enabled);
 
-/* Avanca a serie com o resultado do ensaio (`counted` = medida vale). */
+/* Traz o ultimo operador/paciente/medida salvos (chamar com o RTOS rodando). */
+void UiSession_Restore(void);
+
+/* Avanca a serie com o resultado do ensaio (`counted` = medida vale). Na
+ * ultima medida passa sozinho ao paciente seguinte (2026-12). */
 UiSeriesStep_t UiSession_SeriesOnResult(bool counted);
 /* Recomeca as medidas do paciente atual. */
 void UiSession_SeriesRestart(void);
+/* Volta ao paciente que acabou de completar e refaz as medidas dele. */
+void UiSession_RedoPrevious(void);
 
 /* Chamar ao INICIAR um ensaio (transicao IDLE -> ativo), nao ao terminar. */
 void UiSession_NextCycle(void);

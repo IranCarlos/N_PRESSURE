@@ -6,22 +6,41 @@
             "hidden": true,
             "generator": "Ninja",
             "binaryDir": "${sourceDir}/build/${presetName}",
-		    "toolchainFile": "${sourceDir}/cmake/gcc-arm-none-eabi.cmake",
-            "cacheVariables": {
-            }
+            "toolchainFile": "${sourceDir}/cmake/gcc-arm-none-eabi.cmake",
+            "cacheVariables": {}
         },
         {
             "name": "Debug",
             "inherits": "default",
             "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Debug"
+                "CMAKE_BUILD_TYPE": "Debug",
+                "PRESSURE_SENSOR": "MPXV7025DP"
             }
         },
         {
             "name": "Release",
             "inherits": "default",
             "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Release"
+                "CMAKE_BUILD_TYPE": "Release",
+                "PRESSURE_SENSOR": "MPXV7025DP"
+            }
+        },
+        {
+            "name": "Debug-5100",
+            "inherits": "default",
+            "displayName": "Debug (MPXV5100GP, ate 300 mmHg)",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "PRESSURE_SENSOR": "MPXV5100GP"
+            }
+        },
+        {
+            "name": "Release-5100",
+            "inherits": "default",
+            "displayName": "Release (MPXV5100GP, ate 300 mmHg)",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "PRESSURE_SENSOR": "MPXV5100GP"
             }
         }
     ],
@@ -33,6 +52,14 @@
         {
             "name": "Release",
             "configurePreset": "Release"
+        },
+        {
+            "name": "Debug-5100",
+            "configurePreset": "Debug-5100"
+        },
+        {
+            "name": "Release-5100",
+            "configurePreset": "Release-5100"
         }
     ]
 }

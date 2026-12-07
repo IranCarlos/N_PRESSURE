@@ -44,6 +44,7 @@ static bool s_cycle_active;
 static float s_cycle_peak;
 static uint32_t s_cycle_start;
 static uint32_t s_inflate_ms;
+static uint32_t s_deflate_start;
 static bool s_aborted;
 static bool s_fault;
 static bool s_result_ready;
@@ -64,6 +65,9 @@ static void mock_set_state(UiState_t st)
 {
     s_state = st;
     s_state_tick = SDL_GetTicks();
+    if (st == UI_STATE_DEFLATING_FAST) {
+        s_deflate_start = s_state_tick;
+    }
 }
 
 static void mock_finish_cycle(void)
@@ -82,7 +86,8 @@ static void mock_finish_cycle(void)
     s_result.setpoint_mmhg = (int32_t)s_setpoint;
     s_result.peak_mmhg = (int32_t)s_cycle_peak;
     s_result.overshoot_mmhg = (int32_t)overshoot;
-    s_result.inflate_time_s = (int32_t)(s_inflate_ms / 1000u);
+    s_result.inflate_time_ds = (int32_t)((s_inflate_ms + 50u) / 100u);
+    s_result.deflate_time_ds = (int32_t)((SDL_GetTicks() - s_deflate_start + 50u) / 100u);
     if (s_fault) {
         (void)snprintf(s_result.nc_code, sizeof(s_result.nc_code), "NC08");
     } else if (s_aborted) {
@@ -278,7 +283,7 @@ UiUnit_t  UiBackend_GetUnit(void)         { return s_unit; }
 uint32_t  UiBackend_GetLeakHoldTimeMs(void) { return MOCK_LEAK_HOLD_MS; }
 float     UiBackend_GetLeakMaxDropMmHg(void) { return MOCK_LEAK_MAX_DROP_MMHG; }
 const char * UiBackend_GetDeviceId(void)  { return "myPRESSURE NP001 (SIM)"; }
-const char * UiBackend_GetFirmwareVersion(void) { return "0.6.0"; }
+const char * UiBackend_GetFirmwareVersion(void) { return "0.6.0-7025"; }
 
 float UiBackend_GetRawPressureMmHg(void)
 {
@@ -473,6 +478,32 @@ bool UiBackend_GetV3Follow(void)
 void UiBackend_SetClickSound(bool enabled)
 {
     printf("[mock] clique do encoder: %s\n", enabled ? "ligado" : "mudo");
+}
+
+static uint16_t s_mock_operator;
+static uint16_t s_mock_participant;
+static uint8_t s_mock_measure;
+static bool s_mock_session_saved;
+
+bool UiBackend_LoadSession(uint16_t * operator_id, uint16_t * participant_id, uint8_t * measure)
+{
+    if (!s_mock_session_saved) {
+        return false;
+    }
+    *operator_id = s_mock_operator;
+    *participant_id = s_mock_participant;
+    *measure = s_mock_measure;
+    return true;
+}
+
+void UiBackend_SaveSession(uint16_t operator_id, uint16_t participant_id, uint8_t measure)
+{
+    s_mock_operator = operator_id;
+    s_mock_participant = participant_id;
+    s_mock_measure = measure;
+    s_mock_session_saved = true;
+    printf("[mock] sessao salva: OP%02u P%03u medida %u\n", (unsigned)operator_id, (unsigned)participant_id,
+           (unsigned)measure);
 }
 
 void UiBackend_CalAbort(void)

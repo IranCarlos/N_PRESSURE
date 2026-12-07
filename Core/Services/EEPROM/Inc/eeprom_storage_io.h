@@ -105,6 +105,25 @@ uint8_t EEPROM_Storage_LoadCal(Cal_Record_t *out);
  */
 uint8_t EEPROM_Storage_SaveCal(const Cal_Record_t *rec);
 
+/**
+ * @brief 2026-12: ultima sessao da IHM (operador, paciente, medida da serie).
+ * @return 1 se veio da EEPROM (saidas preenchidas), 0 se nao ha' registro valido.
+ */
+uint8_t EEPROM_Storage_LoadSession(uint16_t *operator_id, uint16_t *participant_id, uint8_t *measure);
+
+/**
+ * @brief Grava a sessao na copia A/B mais antiga e confere lendo de volta (~5 ms).
+ * @return 1 gravado e conferido; 0 falha (a anterior continua valendo).
+ */
+uint8_t EEPROM_Storage_SaveSession(uint16_t operator_id, uint16_t participant_id, uint8_t measure);
+
+/**
+ * @brief 2026-12: modelo do sensor gravado (PRESSURE_SENSOR_*).
+ * @return 1 se ha' registro valido, 0 se nunca foi gravado.
+ */
+uint8_t EEPROM_Storage_LoadSensorModel(uint32_t *model);
+uint8_t EEPROM_Storage_SaveSensorModel(uint32_t model);
+
 #ifdef __cplusplus
 }
 #endif
